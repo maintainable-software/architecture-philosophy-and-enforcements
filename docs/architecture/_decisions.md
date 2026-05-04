@@ -1,0 +1,55 @@
+# Architecture Decisions
+
+## Architecture Rules Need Their Own Area
+
+Architecture rules are not the same thing as product truth or documentation
+workflow.
+
+Keeping them in `docs/architecture/` makes the area responsible for source-code
+organization, implementation boundaries, dependency direction, and enforcement
+rules without mixing those concerns into product docs or process docs.
+
+## Philosophy, Organization, Language Conventions, And Enforcement Stay Separate
+
+The architecture area separates:
+
+- principles
+- module organization
+- JavaScript and TypeScript conventions
+- ESLint enforcement
+- architecture fitness functions
+
+These concerns interact, but they are not the same concern.
+
+Principles explain why the rules exist.
+
+Module organization defines where code should live and how boundaries compose.
+
+JavaScript and TypeScript conventions define source-file shape and naming.
+
+ESLint handles file-local and AST-local enforcement.
+
+Architecture fitness functions handle repository-wide shape and import-boundary
+checks.
+
+## Mechanical Checks Should Match The Docs
+
+Architecture rules that can be checked mechanically should have an enforcement
+surface.
+
+The docs remain the canonical explanation. ESLint and fitness functions are the
+repeatable proof that code still follows the documented shape.
+
+When a mechanical rule changes, the relevant architecture doc should change in
+the same commit.
+
+## Defaults Should Be Strict And Configurable
+
+Reusable templates should provide strict defaults because weak defaults do not
+teach the intended architecture.
+
+Destination repositories should adapt the configuration explicitly when their
+real architecture differs.
+
+That keeps exceptions visible and prevents product-specific shortcuts from
+silently weakening the reusable model.

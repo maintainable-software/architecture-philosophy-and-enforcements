@@ -1,0 +1,16 @@
+{
+  "name": "architecture-philosophy-and-enforcements-template",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "eslint .",
+    "architecture:check": "node scripts/check-architecture-fitness.mjs",
+    "check": "npm run lint && npm run architecture:check"
+  },
+  "devDependencies": {
+    "@typescript-eslint/parser": "^8.0.0",
+    "eslint": "^9.0.0",
+    "eslint-plugin-import": "^2.29.0"
+  }
+}
