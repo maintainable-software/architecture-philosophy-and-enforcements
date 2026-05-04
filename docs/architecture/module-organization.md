@@ -45,6 +45,15 @@ tests, and slice-local helpers when those parts change together.
 The point is not to make every slice identical. The point is to keep each change
 path local.
 
+When a responsibility module needs one stable public surface, prefer the
+module's index interface as that public entrypoint and keep slice entrypoints
+under `<module>/<slice>/index.*`.
+
+Every directory that owns production code should expose an index interface.
+
+When code imports an interface, prefer the clean public specifier for that
+boundary instead of spelling the physical `index.*` path.
+
 ## Narrow composition exceptions
 
 Some source roots need a narrow composition folder such as `src/app/` for
@@ -68,6 +77,10 @@ An index file should only re-export explicit named values from sibling
 implementation files or child entrypoints.
 
 Do not use wildcard re-exports.
+
+Do not re-export implementation files that no external caller actually uses.
+
+List the exported names that the folder intentionally exposes.
 
 Do not define constants, functions, classes, boot logic, or side effects inside
 index files.
@@ -101,11 +114,26 @@ Do not create cycles between modules.
 If one module needs another module, depend on that module's public interface
 instead of importing deep implementation files.
 
+If the dependency crosses workspace boundaries, use the destination workspace's
+package name or documented public subpath instead of a relative traversal into
+another workspace.
+
 Composition folders may join multiple modules because composition is their
 responsibility.
 
 Slice implementations should not import their parent module index. That creates
 an avoidable loop between implementation and public interface.
+
+## Keep runtime shells thin
+
+If a repository has runtime shell folders, those folders should own
+runtime-specific wiring, composition, and environment entrypoints.
+
+Runtime shells should not replace responsibility modules as the primary home for
+business-owned code.
+
+Thin runtime entrypoints may live at the `src/` root when they only compose
+runtime wiring.
 
 ## Keep tests close to ownership
 
@@ -115,3 +143,28 @@ Prefer the narrowest verification scope that proves the changed behavior.
 
 If a tool requires a separate tests directory, mirror the same module and slice
 shape there.
+
+## Placement heuristic
+
+When deciding where new code belongs, ask these questions in order:
+
+1. Which package or app owns this code?
+2. Is this production code that belongs under `src/`, or workspace-root
+   metadata, config, tooling, or docs?
+3. Which responsibility module owns this behavior?
+4. Which vertical slice matches the concrete behavior or change path?
+5. Is this code really shared by multiple slices in the same responsibility
+   module?
+6. Is this runtime wiring rather than business-owned code?
+7. Am I extracting this because of repeated evidence, or only because the code
+   looks similar?
+8. Am I restructuring for a current constraint, or for a speculative future one?
+
+If code is not already shared by multiple slices in the same owner, keep it in
+the slice.
+
+If code is runtime wiring, keep it in the runtime shell or composition boundary
+and have it compose public module interfaces instead of holding concrete
+behavior.
+
+If extraction or restructuring is speculative, delay it.

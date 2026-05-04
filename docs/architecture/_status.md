@@ -19,6 +19,11 @@ Current baseline:
 - The ESLint config enforces code-size budgets, import cycles, named exports,
   pure interfaces, function JSDoc, predicate boolean names, filename/export
   alignment, and class exceptions.
+- The ESLint config registers `eslint-plugin-boundaries` with an empty
+  `boundaries/elements` map. Destination repositories are expected to supply
+  their own concrete boundary elements when they need ESLint-level boundary
+  enforcement.
+- The local ESLint rules have a reusable Node test suite.
 - The architecture fitness script checks filesystem boundaries and relative
   import boundaries that are awkward to express as file-local lint rules.
 
@@ -30,4 +35,6 @@ Open adaptation points for destination repositories:
 - which top-level source folders are valid composition exceptions
 - which framework files require default exports
 - which package subpaths count as public import surfaces
+- which ESLint boundary elements and boundary rules apply to the destination
+  repository
 - which existing directories need transitional exceptions before full adoption

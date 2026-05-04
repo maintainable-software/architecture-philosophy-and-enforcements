@@ -32,6 +32,10 @@ ESLint handles file-local and AST-local enforcement.
 Architecture fitness functions handle repository-wide shape and import-boundary
 checks.
 
+Tests for local ESLint rules stay with the template because those rules are
+executable architecture. A rule that is reusable enough to ship in the template
+should also carry reusable proof for its expected behavior.
+
 ## Mechanical Checks Should Match The Docs
 
 Architecture rules that can be checked mechanically should have an enforcement
@@ -53,3 +57,16 @@ real architecture differs.
 
 That keeps exceptions visible and prevents product-specific shortcuts from
 silently weakening the reusable model.
+
+## Boundary Element Maps Belong To Destination Repositories
+
+The template registers `eslint-plugin-boundaries` because boundary checking is a
+reusable enforcement mechanism.
+
+The template does not define concrete boundary elements because those elements
+depend on the destination repository's real source layout, runtime shape,
+package names, and public import surfaces.
+
+Keeping the default `boundaries/elements` map empty makes the extension point
+visible without smuggling product-specific architecture into the reusable
+baseline.

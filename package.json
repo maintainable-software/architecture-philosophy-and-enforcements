@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "lint": "eslint .",
+    "test": "node --test eslint-local-rules.test.js",
     "architecture:check": "node scripts/check-architecture-fitness.mjs",
-    "check": "npm run lint && npm run architecture:check"
+    "check": "npm run lint && npm run test && npm run architecture:check"
   },
   "devDependencies": {
     "@typescript-eslint/parser": "^8.0.0",
     "eslint": "^9.0.0",
+    "eslint-plugin-boundaries": "^5.0.1",
     "eslint-plugin-import": "^2.29.0"
   }
 }

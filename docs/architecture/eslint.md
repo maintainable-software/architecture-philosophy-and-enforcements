@@ -15,6 +15,9 @@ files, functions, exports, and module interfaces.
 - `max-statements` pushes functions toward one job.
 - `import/no-cycle` blocks circular dependencies that blur ownership.
 - `import/no-default-export` keeps imports searchable and renameable.
+- `eslint-plugin-boundaries` is registered with an empty `boundaries/elements`
+  map so destination repositories can add concrete boundary elements without
+  changing the template shape.
 - `local/index-reexports-only` keeps every index file a pure explicit interface.
 - `local/require-directory-index` requires each production source directory to
   expose an index interface.
@@ -44,6 +47,17 @@ Do not weaken the repository-wide default-export rule globally.
 
 Add narrow file-specific exceptions in `eslint.config.mjs` and document the
 reason in the destination repository's architecture docs.
+
+## Boundary map adaptation
+
+The template does not define product-specific, runtime-specific, or
+framework-specific boundary elements.
+
+`eslint.config.mjs` intentionally leaves `boundaries/elements` empty.
+
+Destination repositories that want ESLint-level boundary checking should add
+their own element map and boundary rules in their repository-local architecture
+docs and config.
 
 ## Maintenance rule
 

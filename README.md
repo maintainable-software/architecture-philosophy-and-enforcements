@@ -24,6 +24,8 @@ It provides:
 - JavaScript and TypeScript implementation conventions
 - ESLint rules for small files, pure interfaces, named exports, JSDoc, and
   class exceptions
+- an empty `eslint-plugin-boundaries` map that destination repositories can fill
+  with their own boundary elements
 - architecture fitness functions for filesystem and import-boundary checks
 
 ## Dependency
@@ -95,6 +97,7 @@ Default commands:
 
 ```sh
 npm run lint
+npm run test
 npm run architecture:check
 npm run check
 ```
@@ -140,6 +143,7 @@ The intended split is:
 - `AGENTS.md` makes the architecture docs part of the agent workflow
 - `eslint.config.mjs` and `eslint-local-rules/` enforce JavaScript and
   TypeScript code-shape rules
+- `eslint-local-rules.test.js` verifies the reusable local ESLint rules
 - `scripts/check-architecture-fitness.mjs` checks filesystem and import
   boundaries that are easier to express outside file-local ESLint rules
 
@@ -197,6 +201,8 @@ The intended split is:
 
 - Explains what the provided ESLint config enforces and why.
 - Defines how to keep lint rules aligned with architecture docs.
+- Documents the empty `eslint-plugin-boundaries` element map that destination
+  repositories should populate when they need concrete ESLint boundary checks.
 
 `docs/architecture/fitness-functions.md`
 
@@ -213,6 +219,8 @@ The intended split is:
 
 - Flat ESLint config for JavaScript and TypeScript repositories.
 - Wires generic import rules and local architecture rules.
+- Registers `eslint-plugin-boundaries` with an empty `boundaries/elements` map
+  so destination repositories can add their own concrete boundary model.
 
 `eslint-local-rules/index.mjs`
 
@@ -227,6 +235,13 @@ The intended split is:
 `eslint-local-rules/shared.mjs`
 
 - Shared helper functions for the local ESLint rules.
+
+`eslint-local-rules.test.js`
+
+- Node test suite for the reusable local ESLint rules.
+- Verifies pure index interfaces, required directory interfaces, executable-only
+  `main` files, primary export naming, predicate boolean names, function JSDoc,
+  and class exception markers.
 
 `scripts/check-architecture-fitness.mjs`
 

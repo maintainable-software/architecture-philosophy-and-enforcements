@@ -52,6 +52,15 @@ export function isWorkspaceCodeDirectory(relativeDir) {
 }
 
 /**
+ * Clear the directory-report cache used by tests.
+ *
+ * @returns {void}
+ */
+export function resetReportedDirectories() {
+  reportedDirectories.clear();
+}
+
+/**
  * Return whether a directory has already been reported in this lint process.
  *
  * @param {string} directory The absolute directory path.

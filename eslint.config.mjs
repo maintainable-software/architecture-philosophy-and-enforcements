@@ -1,4 +1,5 @@
 import importPlugin from "eslint-plugin-import";
+import boundariesPlugin from "eslint-plugin-boundaries";
 import tsParser from "@typescript-eslint/parser";
 
 import { localPlugin } from "./eslint-local-rules/index.mjs";
@@ -36,7 +37,12 @@ export default [
     },
     plugins: {
       import: importPlugin,
+      boundaries: boundariesPlugin,
       local: localPlugin,
+    },
+    settings: {
+      "boundaries/dependency-nodes": ["import", "export"],
+      "boundaries/elements": [],
     },
     rules: {
       "max-lines": [
@@ -79,6 +85,7 @@ export default [
     files: [
       "architecture-fitness.config.mjs",
       "eslint.config.mjs",
+      "eslint-local-rules.test.js",
       "eslint-local-rules/**/*.mjs",
       "scripts/**/*.mjs",
     ],
@@ -91,6 +98,7 @@ export default [
     },
     rules: {
       "import/no-cycle": "error",
+      "import/no-default-export": "error",
     },
   },
   {
