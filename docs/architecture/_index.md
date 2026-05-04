@@ -42,7 +42,8 @@ conventions, and mechanical enforcement rules.
 - Path: `docs/architecture/module-organization.md`
 - Summary: Default source-tree rules for workspace `src/` roots,
   responsibility modules, vertical slices, pure interface files, executable
-  entrypoints, shared-code limits, dependency direction, and tests.
+  entrypoints, shared-code limits, dependency direction, pass-shaped files, and
+  tests.
 - Read when: The task affects source layout, package or app organization,
   module boundaries, import direction, shared code placement, or test placement.
 - Tags: architecture, modules, source-layout, dependencies
@@ -50,9 +51,11 @@ conventions, and mechanical enforcement rules.
 ### JavaScript And TypeScript Conventions
 - Path: `docs/architecture/javascript-conventions.md`
 - Summary: Implementation conventions for data modeling, class exceptions,
-  filename/export alignment, boolean names, JSDoc, and named exports.
+  filename/export alignment, instruction-shaped functions, boolean names,
+  JSDoc, and named exports.
 - Read when: The task affects JavaScript or TypeScript source shape, exported
-  entity naming, classes, booleans, JSDoc, or import/search ergonomics.
+  entity naming, function composition style, classes, booleans, JSDoc, or
+  import/search ergonomics.
 - Tags: architecture, javascript, typescript, naming, jsdoc
 
 ### ESLint Enforcement

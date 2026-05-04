@@ -9,10 +9,16 @@ Current baseline:
   modules.
 - Second-level folders inside a responsibility module are expected to name
   vertical slices or focused change paths.
+- Vertical slices that implement bounded processes should prefer pass-shaped
+  files that keep the conceptual flow visible before extracting lower-level
+  helper files.
 - Every production source directory should expose an explicit `index` interface.
 - `index` files are pure explicit re-export surfaces.
 - Executable entrypoints such as `main.js` or `main.ts` do not export values.
 - JavaScript and TypeScript implementation files default to named exports.
+- Non-trivial application functions should read like instruction sets that
+  compose named operations, intermediate values, visible branches, and final
+  results.
 - Pure information should be represented as data rather than classes.
 - Classes require an explicit `@statefulResource` or `@imperativeAdapter` JSDoc
   marker.

@@ -190,12 +190,16 @@ The intended split is:
 - Defines `src/` roots, responsibility modules, vertical slices, pure
   interfaces, executable entrypoint separation, shared-code limits, and
   dependency direction.
+- Defines pass-shaped files as the default way to keep a bounded process,
+  command, workflow step, or use case close to its conceptual flow.
 
 `docs/architecture/javascript-conventions.md`
 
 - JavaScript and TypeScript implementation conventions.
 - Defines data-over-classes, filename/export alignment, boolean naming, JSDoc,
   and named-export defaults.
+- Defines instruction-shaped functions for non-trivial application code and
+  lowest-level exceptions for simple imperative operations.
 
 `docs/architecture/eslint.md`
 

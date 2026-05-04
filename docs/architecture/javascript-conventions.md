@@ -34,6 +34,46 @@ Examples:
 Interface files such as `index.js`, executable entrypoints such as `main.js`,
 and responsibility-named data or configuration files are explicit exceptions.
 
+## Prefer instruction-shaped functions
+
+Non-trivial application functions should usually read like short instruction
+sets.
+
+Prefer functions that:
+
+- call named operations
+- assign intermediate results to meaningful names
+- use predicate-named booleans for branches
+- keep loops and conditional statements visible when they are part of the
+  concept
+- return the final composed result
+
+Avoid hiding the main story behind clever point-free composition, generic helper
+layers, or prematurely extracted micro-functions.
+
+Example:
+
+```js
+function runPass(input) {
+  const preparedInput = prepareInput(input);
+  const result = executePass(preparedInput);
+
+  const hasBlockingProblem = doesResultHaveBlockingProblem(result);
+  const resolvedResult = hasBlockingProblem
+    ? createBlockedResult(result)
+    : createCompletedResult(result);
+
+  return formatPassResult(resolvedResult);
+}
+```
+
+Lowest-level functions may be direct and imperative when they own one simple
+task such as parsing, filesystem access, HTTP calls, schema validation,
+formatting, adapter calls, or mutation of one known boundary.
+
+Higher-level functions should compose those operations instead of mixing
+low-level mechanics into the conceptual flow.
+
 ## Boolean names should read like predicates
 
 Boolean variables and boolean-returning functions should start with a

@@ -36,6 +36,18 @@ Tests for local ESLint rules stay with the template because those rules are
 executable architecture. A rule that is reusable enough to ship in the template
 should also carry reusable proof for its expected behavior.
 
+## Conceptual Flow Should Stay Visible
+
+Conceptual simplicity does not require splitting every named operation into its
+own file.
+
+When a file owns one bounded pass, command, workflow step, or use case, the file
+should make that flow easy to read before lower-level helper extraction.
+
+Pass-shaped files and instruction-shaped functions preserve the reader's view of
+the concept. Lower-level helpers should clarify individual instructions, not
+scatter the main story.
+
 ## Mechanical Checks Should Match The Docs
 
 Architecture rules that can be checked mechanically should have an enforcement

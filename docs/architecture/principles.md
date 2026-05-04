@@ -29,6 +29,14 @@ workflow, use the same tool, or are easy to explain together.
 
 Operational adjacency is not conceptual identity.
 
+A sequence can still be one concept when the sequence is the thing the boundary
+owns.
+
+A function or file that composes several named steps is not complex merely
+because those steps happen in order. It becomes complex when it owns multiple
+independent policies, unrelated reasons to change, or hidden side effects that
+cannot be understood from the flow.
+
 ## Treat modules as boundaries
 
 A module is anything with an inside, an outside, and an interface.

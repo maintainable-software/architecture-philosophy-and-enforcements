@@ -54,6 +54,22 @@ Every directory that owns production code should expose an index interface.
 When code imports an interface, prefer the clean public specifier for that
 boundary instead of spelling the physical `index.*` path.
 
+## Keep conceptual flows visible
+
+When a vertical slice implements one bounded process, pass, workflow step,
+command, or use case, prefer a primary pass-shaped file that maps directly to
+that conceptual flow.
+
+The primary file should keep the reader close to the runtime story: gather
+inputs, derive intermediate values, branch on named predicates, invoke the next
+operation, and return the result.
+
+Do not split the primary pass into lower-level responsibility files just because
+the pass has multiple operations.
+
+Extract a sub-operation only when it is independently meaningful, reused under
+current pressure, or imperative enough to hide behind a small boundary.
+
 ## Narrow composition exceptions
 
 Some source roots need a narrow composition folder such as `src/app/` for
@@ -153,12 +169,16 @@ When deciding where new code belongs, ask these questions in order:
    metadata, config, tooling, or docs?
 3. Which responsibility module owns this behavior?
 4. Which vertical slice matches the concrete behavior or change path?
-5. Is this code really shared by multiple slices in the same responsibility
+5. What is the primary conceptual flow inside this slice?
+6. Which file lets a reader understand that flow without opening every helper?
+7. Are proposed helper files preserving the flow, or scattering it?
+8. Is this code really shared by multiple slices in the same responsibility
    module?
-6. Is this runtime wiring rather than business-owned code?
-7. Am I extracting this because of repeated evidence, or only because the code
+9. Is this runtime wiring rather than business-owned code?
+10. Am I extracting this because of repeated evidence, or only because the code
    looks similar?
-8. Am I restructuring for a current constraint, or for a speculative future one?
+11. Am I restructuring for a current constraint, or for a speculative future
+    one?
 
 If code is not already shared by multiple slices in the same owner, keep it in
 the slice.
