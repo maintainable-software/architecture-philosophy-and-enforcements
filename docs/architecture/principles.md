@@ -47,6 +47,24 @@ application, service boundary, documented system part, or automated check.
 The same simplicity rule applies at each scale: keep one concept, task, role, or
 dimension behind each boundary.
 
+## Let concepts determine structural boundaries
+
+Repository structure should follow the product and application concepts that
+give code one coherent reason to change.
+
+A package, workspace, or first-level source module should not exist merely
+because code uses the same framework, data store, transport, protocol, or
+technical pattern. Keep those mechanisms inside the concept that owns them.
+
+Application workspaces may form deployable composition shells, and application
+source roots may contain explicit application roles. These are still meaningful
+boundaries, not generic technical buckets.
+
+Create a technical structural boundary only for a concrete independent
+lifecycle, deployment, security, versioning, generation, or ownership
+constraint. Name and document it as an exception so it does not quietly become
+the default organizing principle.
+
 ## Prefer late extraction over early abstraction
 
 Create shared abstractions only after repeated concrete use proves that the
@@ -114,8 +132,13 @@ which boundary it depends on without reconstructing hidden conventions.
 
 Review-only architecture rules drift.
 
-Rules that can be checked mechanically should be checked by ESLint or by an
-architecture fitness function.
+Rules that can be checked mechanically should be checked by the smallest
+appropriate enforcement surface. For JavaScript and TypeScript source layout
+and dependency relationships, this template uses ESLint.
 
 Mechanical checks should explain and reinforce the documented architecture
 rather than becoming a second undocumented rulebook.
+
+Do not add parallel custom enforcement because a future gap might exist. Add a
+narrow additional mechanism only when a real, documented rule cannot be
+observed by the existing enforcement.

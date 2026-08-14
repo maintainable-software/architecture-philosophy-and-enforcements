@@ -86,6 +86,7 @@ test("require-directory-index reports production directories without index inter
           {
             code: "export function sample() { return 1; }\n",
             filename: workspaceFile.filePath,
+            options: [{ sourceRoots: ["apps"] }],
             errors: [{ messageId: "missingIndex" }],
           },
         ],
@@ -112,6 +113,7 @@ test("require-directory-index accepts configured index extensions", () => {
           {
             code: "export function sample() { return 1; }\n",
             filename: workspaceFile.filePath,
+            options: [{ sourceRoots: ["apps"] }],
           },
         ],
         invalid: [],
@@ -119,6 +121,31 @@ test("require-directory-index accepts configured index extensions", () => {
     );
   } finally {
     workspaceFile.cleanup();
+  }
+});
+
+test("require-directory-index supports a single-package src root", () => {
+  resetReportedDirectories();
+  const sourceFile = createWorkspaceFile("src", "sample.js");
+
+  try {
+    ruleTester.run(
+      "local/require-directory-index",
+      repoJsRules["require-directory-index"],
+      {
+        valid: [],
+        invalid: [
+          {
+            code: "export function sample() { return 1; }\n",
+            filename: sourceFile.filePath,
+            options: [{ sourceRoots: ["src"] }],
+            errors: [{ messageId: "missingIndex" }],
+          },
+        ],
+      },
+    );
+  } finally {
+    sourceFile.cleanup();
   }
 });
 

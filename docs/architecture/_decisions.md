@@ -1,84 +1,98 @@
 # Architecture Decisions
 
-## Architecture Rules Need Their Own Area
+## Architecture rules have their own area
 
-Architecture rules are not the same thing as product truth or documentation
-workflow.
+Architecture rules are distinct from product truth and documentation workflow.
+`docs/architecture/` owns source organization, dependency direction,
+implementation conventions, and their enforcement without mixing them into
+product or process docs.
 
-Keeping them in `docs/architecture/` makes the area responsible for source-code
-organization, implementation boundaries, dependency direction, and enforcement
-rules without mixing those concerns into product docs or process docs.
+## Topology is detected, not assumed
 
-## Philosophy, Organization, Language Conventions, And Enforcement Stay Separate
+The template supports a monorepo and a single-package repository. “Single
+package” is the precise contrast used here: both shapes still have one Git
+repository, but only the monorepo contains multiple package or application
+workspaces.
 
-The architecture area separates:
+Workspace declarations, package manifests, and independent build or publication
+units are stronger evidence than folder names. An adoption agent must ask when
+the evidence is ambiguous because selecting a topology changes paths, roles,
+and enforcement coverage.
 
-- principles
-- module organization
-- JavaScript and TypeScript conventions
-- ESLint enforcement
-- architecture fitness functions
+Topology does not answer the repository's product role, whether a workspace is
+deployed, or whether adoption is greenfield or a migration. Those decisions stay
+explicit and separate.
 
-These concerns interact, but they are not the same concern.
+## Structural boundaries represent concepts
 
-Principles explain why the rules exist.
+A workspace or first-level source folder has a high coordination cost. It must
+therefore represent a product concept, an application concept, or an explicit
+application role—not merely a framework, data store, transport, or code kind.
 
-Module organization defines where code should live and how boundaries compose.
+Applications are the exception at workspace level because deployment needs a
+composition shell. They remain thin and depend on conceptual packages instead
+of becoming alternate homes for the same product behavior.
 
-JavaScript and TypeScript conventions define source-file shape and naming.
+Some technical boundaries are real. Independent generation, security,
+versioning, deployment, lifecycle, or ownership can justify one, but the
+registry must label it as an exception and preserve the concrete reason. This
+keeps migration coverage honest without redefining technical buckets as
+concepts.
 
-ESLint handles file-local and AST-local enforcement.
+## One executable registry is canonical
 
-Architecture fitness functions handle repository-wide shape and import-boundary
-checks.
+`boundaries.config.mjs` contains the facts from which ESLint policies are
+generated. A single map prevents workspace-local copies, docs, and lint rules
+from disagreeing.
 
-Tests for local ESLint rules stay with the template because those rules are
-executable architecture. A rule that is reusable enough to ship in the template
-should also carry reusable proof for its expected behavior.
+Docs explain vocabulary, rationale, and exceptions. They do not reproduce the
+edge table. The executable registry is easy for agents to inspect and update,
+while validation rejects unknown fields, references, duplicate identities,
+wildcard providers, disguised internal packages, and dependency cycles.
 
-## Conceptual Flow Should Stay Visible
+## ESLint replaces the generic fitness checker
 
-Conceptual simplicity does not require splitting every named operation into its
-own file.
+The earlier standalone architecture-fitness layer duplicated import and source
+layout knowledge already expressible through `eslint-plugin-boundaries`.
+Maintaining two models created drift and custom-code cost.
 
-When a file owns one bounded pass, command, workflow step, or use case, the file
-should make that flow easy to read before lower-level helper extraction.
+The template now translates its small registry into the plugin's canonical
+`boundaries/dependencies` model and tests that translation. The adapter validates
+template-specific shorthand but does not reimplement import parsing, resolution,
+or selector matching.
 
-Pass-shaped files and instruction-shaped functions preserve the reader's view of
-the concept. Lower-level helpers should clarify individual instructions, not
-scatter the main story.
+ESLint is not declared universally complete. A destination repository may add a
+narrow mechanism for an observed and documented blind spot, such as a runtime or
+non-code relationship ESLint cannot see. It should not recreate a general
+parallel boundary checker preemptively.
 
-## Mechanical Checks Should Match The Docs
+## Strict coverage and explicit providers are defaults
 
-Architecture rules that can be checked mechanically should have an enforcement
-surface.
+Broad production globs intentionally include potential workspace and source
+locations, while element descriptors include only declared workspaces and
+modules. Consequently, a new unregistered boundary is an error instead of an
+unenforced island.
 
-The docs remain the canonical explanation. ESLint and fitness functions are the
-repeatable proof that code still follows the documented shape.
+External and Node.js core dependencies are owner-level permissions. Allowing all
+third-party providers everywhere would leave a major part of the dependency
+graph implicit and would make unwanted coupling invisible.
 
-When a mechanical rule changes, the relevant architecture doc should change in
-the same commit.
+Permissions are current architectural facts, not permanent entitlements. A
+change that removes the final use of an edge should remove the edge from the
+registry.
 
-## Defaults Should Be Strict And Configurable
+## Greenfield and migration use the same target with different sequencing
 
-Reusable templates should provide strict defaults because weak defaults do not
-teach the intended architecture.
+Greenfield repositories start with strict coverage. Existing repositories first
+inventory current source roots, concepts, dependencies, and justified technical
+exceptions. Migration exceptions remain explicit and should be retired as code
+moves; strictness is not weakened globally to hide legacy structure.
 
-Destination repositories should adapt the configuration explicitly when their
-real architecture differs.
+## Documentation and enforcement change together
 
-That keeps exceptions visible and prevents product-specific shortcuts from
-silently weakening the reusable model.
+Principles explain why, module organization defines placement, the boundary doc
+defines the registry contract, language conventions define file shape, and the
+ESLint doc defines mechanical behavior. Tests are executable proof.
 
-## Boundary Element Maps Belong To Destination Repositories
-
-The template registers `eslint-plugin-boundaries` because boundary checking is a
-reusable enforcement mechanism.
-
-The template does not define concrete boundary elements because those elements
-depend on the destination repository's real source layout, runtime shape,
-package names, and public import surfaces.
-
-Keeping the default `boundaries/elements` map empty makes the extension point
-visible without smuggling product-specific architecture into the reusable
-baseline.
+When a rule or model changes, the smallest relevant docs, registry, adapter, and
+tests change together so none becomes a second undocumented architecture.

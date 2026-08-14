@@ -1,190 +1,199 @@
 # Module Organization
 
-This document defines a product-agnostic default for organizing production code
-inside packages and apps.
+This document defines product-agnostic source placement for monorepos and
+single-package repositories. It applies to production source and its tests.
 
-It applies to source trees and tests that verify those source trees.
+## Decide repository shape before source shape
 
-## Default rule
+A monorepo contains multiple declared package or application workspaces. A
+single-package repository has one package boundary, even if its source contains
+many modules.
 
-- Each package or app that owns production code should keep that code under
-  `src/`.
-- First-level folders inside `src/` should name responsibility modules.
-- Second-level folders inside a responsibility module should name vertical
-  slices, use cases, or focused change paths.
-- A vertical slice should own one behavior or change path that tends to move
-  together.
+Use package-manager workspace declarations, manifests, build graphs, and
+independent publish or execution units as evidence. Do not classify a repository
+as a monorepo merely because it has several top-level folders, and do not
+classify it as single-package merely because it has one deployment.
 
-## Workspace production root
+When the evidence is ambiguous, ask before installing this architecture layer.
+Do not create `apps/` or `packages/` just to make a repository resemble the
+monorepo example.
 
-A package or app boundary answers which workspace owns code.
+Keep these questions separate:
 
-`src/` answers where production code begins inside that workspace.
+- Is the repository a monorepo or single-package repository?
+- Is the repository an application, library, tool, or mixed collection?
+- Which workspaces, if any, deploy independently?
+- Where does production source begin in each package boundary?
+- Is adoption greenfield or a migration of existing structure?
 
-Keep workspace metadata, package manifests, build config, lint config, and
-workspace-local docs at the workspace root rather than mixing them into `src/`.
+## Use one production root per package boundary
 
-## Responsibility modules
+Production code normally begins under a declared source root such as `src/`.
+Package manifests, build configuration, generated metadata, lint configuration,
+and package-local docs remain outside it.
 
-The first folder level inside `src/` should answer which capability,
-responsibility area, adapter boundary, or ownership domain the code belongs to.
+`boundaries.config.mjs` declares each source root explicitly. The template does
+not require `apps/` and `packages/` names; those are conventional monorepo paths,
+not architecture.
 
-Use names that describe ownership.
+## Give monorepo workspaces conceptual roles
 
-Avoid top-level folders that primarily describe technical layers such as
-`controllers`, `services`, `helpers`, `utils`, `models`, or `views`.
+An application workspace is a thin deployable shell. It owns startup,
+environment integration, framework entrypoints, and composition. Product
+behavior belongs in conceptual modules or conceptual package workspaces rather
+than accumulating in the shell.
 
-## Vertical slices
+A package workspace should own a coherent product or application concept. A
+package boundary is justified when that concept has a useful public interface
+and a focused reason to change. Package names such as `database`, `api`,
+`services`, `helpers`, or a framework name usually describe mechanisms, not
+concepts.
 
-The second folder level should answer which concrete behavior, use case, or
-change path the code implements.
+Do not create one package per technical layer. Place adapters and technical
+details inside the concept that owns their use.
 
-A vertical slice may contain request handling, validation, views, data access,
-tests, and slice-local helpers when those parts change together.
+A technical workspace is permitted only when an independent lifecycle,
+deployment, security boundary, version contract, generated-code lifecycle, or
+ownership constraint is already real. Mark it as
+`documented-technical-exception` and record the reason. Convenience and possible
+future reuse are not sufficient reasons.
 
-The point is not to make every slice identical. The point is to keep each change
-path local.
+## Make first-level source folders conceptual
 
-When a responsibility module needs one stable public surface, prefer the
-module's index interface as that public entrypoint and keep slice entrypoints
-under `<module>/<slice>/index.*`.
+First-level folders inside a source root are architectural modules. They should
+name product concepts or, in an application shell, explicit application roles.
 
-Every directory that owns production code should expose an index interface.
+Good names let a reader answer what behavior or application responsibility the
+module owns. Generic first-level folders such as `controllers`, `services`,
+`repositories`, `models`, `components`, `helpers`, `utils`, `common`, or
+`infrastructure` distribute one concept across technical buckets and are not the
+default architecture.
 
-When code imports an interface, prefer the clean public specifier for that
-boundary instead of spelling the physical `index.*` path.
+Framework components, persistence adapters, request handlers, and schemas stay
+inside their owning concept. A genuinely reused UI concept can become a module
+after concrete reuse establishes one owner; a generic component bucket is not a
+starting point.
 
-## Keep conceptual flows visible
+Application-role modules such as navigation or runtime orchestration are valid
+only when the role itself is a coherent application concept. A legacy or
+generated technical first-level folder must be registered as a documented
+technical exception with its concrete reason. Strict enforcement coverage must
+not be achieved by pretending that a technical bucket is conceptual.
 
-When a vertical slice implements one bounded process, pass, workflow step,
-command, or use case, prefer a primary pass-shaped file that maps directly to
-that conceptual flow.
+## Organize change paths as vertical slices
 
-The primary file should keep the reader close to the runtime story: gather
-inputs, derive intermediate values, branch on named predicates, invoke the next
-operation, and return the result.
+Second-level folders normally identify a use case, behavior, or focused change
+path within the first-level module. A slice may contain handling, validation,
+views, persistence, tests, and local helpers when those parts change together.
 
-Do not split the primary pass into lower-level responsibility files just because
-the pass has multiple operations.
+The goal is not identical folder shapes. The goal is to keep one behavior local
+and preserve its conceptual flow.
 
-Extract a sub-operation only when it is independently meaningful, reused under
-current pressure, or imperative enough to hide behind a small boundary.
+When a slice implements one bounded process, command, pass, or workflow step,
+prefer a primary file that makes the runtime story visible: gather inputs,
+derive named values, branch on predicates, invoke operations, and return the
+result. Extract lower-level helpers only when they clarify an instruction, have
+independent meaning, or already face real reuse pressure.
 
-## Narrow composition exceptions
+## Keep public interfaces explicit
 
-Some source roots need a narrow composition folder such as `src/app/` for
-runtime wiring, provider setup, route composition, or shell assembly.
+Every source directory that contains production files exposes an `index.*`
+interface.
 
-That folder should compose public module interfaces.
+Index files contain only explicit named re-exports from sibling implementations
+or child interfaces. They contain no wildcard exports, declarations, startup
+logic, or side effects.
 
-It should not become the home for concrete behavior.
+Cross-module dependencies use the target first-level module's index. Module
+implementations do not import their own parent index. Internal imports within a
+module may address focused implementation files directly.
 
-Frontend applications may also need a narrow shared UI boundary such as
-`src/components/` when UI components are genuinely reused by more than one
-responsibility module or slice.
+Cross-workspace dependencies use the exact target package root. Relative
+traversal into another workspace and undeclared package subpaths bypass the
+public contract and are disallowed by default.
 
-Move UI into a shared component boundary only after reuse is concrete.
+## Keep composition narrow
 
-## Keep interface files pure
+Source-root composition files such as `main.ts` or `main.tsx` may join multiple
+public module interfaces because composition is their one responsibility. They
+are declared individually in `boundaries.config.mjs` with explicit dependency
+permissions.
 
-Treat `index.js`, `index.ts`, and sibling index files as module interfaces.
+Executable entrypoints focus on startup and wiring and do not double as public
+export surfaces. If a framework requires a broader composition directory, model
+it as an explicit application-role module or document a narrow destination
+exception; do not let it become a second home for product behavior.
 
-An index file should only re-export explicit named values from sibling
-implementation files or child entrypoints.
+## Keep sharing owned and evidence-based
 
-Do not use wildcard re-exports.
+Shared code remains inside the narrowest concept that owns it. Extract it only
+after multiple current callers demonstrate the same behavior and ownership.
 
-Do not re-export implementation files that no external caller actually uses.
+Avoid repository-wide `shared`, `common`, `utils`, `helpers`, `base`, `core`, or
+`platform` buckets. Small local duplication is preferable when it preserves
+ownership and reduces blast radius.
 
-List the exported names that the folder intentionally exposes.
+## Keep dependency direction explicit and acyclic
 
-Do not define constants, functions, classes, boot logic, or side effects inside
-index files.
+Workspace and first-level module dependency graphs are allow-lists. An absent
+edge is denied. Self-edges, unknown targets, and permitted cycles are invalid.
 
-## Keep executable entrypoints separate from interfaces
+Composition may join multiple modules, but it does not grant those modules
+dependencies on one another. External packages and Node.js core modules are
+also explicit owner-level dependencies; proximity in a package manifest does
+not make them architecturally available everywhere.
 
-Executable files such as `main.js`, `main.ts`, `server.js`, or process boot
-files should focus on startup and wiring.
-
-Do not also use executable entrypoints as public import surfaces.
-
-Prefer a separate index interface for importable values.
-
-## Keep shared code narrow
-
-`shared/` is allowed only when the code has one clear owner and is already used
-by multiple slices inside that owner.
-
-Do not create broad repository-level dumping grounds named `shared`, `common`,
-`utils`, `helpers`, `base`, `core`, or `platform` unless the code inside has one
-explicit responsibility boundary.
-
-If only one slice needs a helper, keep the helper in that slice.
-
-## Keep dependencies one-way
-
-Dependencies between responsibility modules should stay one-way and explicit.
-
-Do not create cycles between modules.
-
-If one module needs another module, depend on that module's public interface
-instead of importing deep implementation files.
-
-If the dependency crosses workspace boundaries, use the destination workspace's
-package name or documented public subpath instead of a relative traversal into
-another workspace.
-
-Composition folders may join multiple modules because composition is their
-responsibility.
-
-Slice implementations should not import their parent module index. That creates
-an avoidable loop between implementation and public interface.
-
-## Keep runtime shells thin
-
-If a repository has runtime shell folders, those folders should own
-runtime-specific wiring, composition, and environment entrypoints.
-
-Runtime shells should not replace responsibility modules as the primary home for
-business-owned code.
-
-Thin runtime entrypoints may live at the `src/` root when they only compose
-runtime wiring.
+Remove a permission when its final use disappears. A stale permission describes
+an architecture the code no longer needs and makes future coupling easier by
+accident.
 
 ## Keep tests close to ownership
 
-Put tests next to the relevant slice or module when practical.
+Put tests beside their module or slice when practical. Tests may use
+same-workspace public module interfaces and explicit test-only providers. Tests
+inside a module may also use that module's internals.
 
-Prefer the narrowest verification scope that proves the changed behavior.
+Production code never imports tests. If a tool requires a separate test tree,
+adapt the test descriptors deliberately and preserve the same ownership model.
 
-If a tool requires a separate tests directory, mirror the same module and slice
-shape there.
+## Adopt existing repositories without laundering legacy structure
+
+Greenfield repositories start with the target model and strict coverage.
+
+For an existing repository:
+
+1. Inventory manifests, source roots, deployable units, and actual imports.
+2. Identify concepts from product docs and change history rather than folder
+   names alone.
+3. Register current conceptual modules and explicit dependency edges.
+4. Mark unavoidable technical workspaces or modules as documented exceptions
+   with concrete reasons.
+5. Record the intended migration and remove exceptions and permissions as the
+   corresponding legacy structure disappears.
+
+Do not hide existing code with narrow production globs or disable unknown-file
+checks. Coverage and architectural approval are different: strict coverage
+should expose legacy structure while exception metadata states that it is not
+the target design.
 
 ## Placement heuristic
 
-When deciding where new code belongs, ask these questions in order:
+Ask these questions in order:
 
-1. Which package or app owns this code?
-2. Is this production code that belongs under `src/`, or workspace-root
-   metadata, config, tooling, or docs?
-3. Which responsibility module owns this behavior?
-4. Which vertical slice matches the concrete behavior or change path?
-5. What is the primary conceptual flow inside this slice?
-6. Which file lets a reader understand that flow without opening every helper?
-7. Are proposed helper files preserving the flow, or scattering it?
-8. Is this code really shared by multiple slices in the same responsibility
-   module?
-9. Is this runtime wiring rather than business-owned code?
-10. Am I extracting this because of repeated evidence, or only because the code
-   looks similar?
-11. Am I restructuring for a current constraint, or for a speculative future
-    one?
+1. Which repository package boundary owns this code?
+2. Is that boundary a conceptual package, a deployable application shell, or a
+   justified technical exception?
+3. Does the code belong under the declared production root or beside it as
+   configuration, tooling, generated metadata, or docs?
+4. Which product concept or application role owns the behavior?
+5. Which use case or change path keeps its collaborating details local?
+6. What primary file makes the conceptual flow visible?
+7. Is a proposed shared boundary supported by multiple current callers and one
+   clear owner?
+8. Is a proposed technical boundary required by a current independent
+   lifecycle, security, deployment, generation, versioning, or ownership fact?
+9. Does every new dependency appear explicitly in the canonical registry?
 
-If code is not already shared by multiple slices in the same owner, keep it in
-the slice.
-
-If code is runtime wiring, keep it in the runtime shell or composition boundary
-and have it compose public module interfaces instead of holding concrete
-behavior.
-
-If extraction or restructuring is speculative, delay it.
+If conceptual ownership or a technical exception cannot be explained, keep the
+code in its current narrow owner and investigate before creating a new
+structural boundary.

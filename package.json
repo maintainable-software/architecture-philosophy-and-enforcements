@@ -1,18 +1,20 @@
 {
   "name": "architecture-philosophy-and-enforcements-template",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "lint": "eslint .",
-    "test": "node --test eslint-local-rules.test.js",
-    "architecture:check": "node scripts/check-architecture-fitness.mjs",
-    "check": "npm run lint && npm run test && npm run architecture:check"
+    "lint": "eslint . --max-warnings=0",
+    "test": "node --test eslint-local-rules.test.js eslint-boundaries.test.js",
+    "check": "npm run lint && npm run test"
   },
   "devDependencies": {
-    "@typescript-eslint/parser": "^8.0.0",
-    "eslint": "^9.0.0",
-    "eslint-plugin-boundaries": "^5.0.1",
-    "eslint-plugin-import": "^2.29.0"
+    "@eslint/js": "9.39.5",
+    "@typescript-eslint/parser": "8.67.0",
+    "eslint": "9.39.5",
+    "eslint-import-resolver-typescript": "4.4.5",
+    "eslint-plugin-boundaries": "7.1.0",
+    "eslint-plugin-import": "2.32.0",
+    "globals": "17.7.0"
   }
 }

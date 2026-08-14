@@ -1,17 +1,30 @@
-import importPlugin from "eslint-plugin-import";
-import boundariesPlugin from "eslint-plugin-boundaries";
+import js from "@eslint/js";
 import tsParser from "@typescript-eslint/parser";
+import importPlugin from "eslint-plugin-import";
+import globals from "globals";
 
+import { boundaryConfig } from "./boundaries.config.mjs";
+import {
+  createArchitectureBoundaryConfig,
+  getSourceRoots,
+  getTestFiles,
+} from "./eslint-boundaries/createArchitectureBoundaryConfig.mjs";
 import { localPlugin } from "./eslint-local-rules/index.mjs";
 
-const sourceFiles = [
-  "apps/**/*.{js,cjs,mjs,jsx,ts,tsx}",
-  "packages/**/*.{js,cjs,mjs,jsx,ts,tsx}",
-];
-
+const sourceFiles = boundaryConfig.productionFiles;
+const sourceRoots = getSourceRoots(boundaryConfig);
 const testFiles = [
-  "**/*.{test,spec}.{js,cjs,mjs,jsx,ts,tsx}",
-  "**/*.{test,spec}.jest.{js,cjs,mjs}",
+  ...getTestFiles(boundaryConfig),
+  "**/*.test.js",
+  "**/*.test.mjs",
+];
+const toolingFiles = [
+  "*.js",
+  "*.mjs",
+  ".agents/skills/**/*.js",
+  "eslint-boundaries/**/*.mjs",
+  "eslint-local-rules/**/*.mjs",
+  "examples/**/*.mjs",
 ];
 
 export default [
@@ -25,6 +38,17 @@ export default [
     ],
   },
   {
+    linterOptions: {
+      noInlineConfig: true,
+      reportUnusedDisableDirectives: "error",
+    },
+  },
+  js.configs.recommended,
+  createArchitectureBoundaryConfig({
+    boundaryConfig,
+    repoRoot: import.meta.dirname,
+  }),
+  {
     files: sourceFiles,
     languageOptions: {
       ecmaVersion: "latest",
@@ -37,12 +61,24 @@ export default [
     },
     plugins: {
       import: importPlugin,
-      boundaries: boundariesPlugin,
       local: localPlugin,
     },
     settings: {
-      "boundaries/dependency-nodes": ["import", "export"],
-      "boundaries/elements": [],
+      "import/resolver": {
+        typescript: true,
+        node: {
+          extensions: [
+            ".js",
+            ".cjs",
+            ".mjs",
+            ".jsx",
+            ".ts",
+            ".cts",
+            ".mts",
+            ".tsx",
+          ],
+        },
+      },
     },
     rules: {
       "max-lines": [
@@ -62,18 +98,21 @@ export default [
       "local/no-classes-for-data": "error",
       "local/predicate-boolean-names": "error",
       "local/primary-export-name": "error",
-      "local/require-directory-index": "error",
+      "local/require-directory-index": ["error", { sourceRoots }],
       "local/require-function-jsdoc": "error",
     },
   },
   {
-    files: ["apps/**/*.{ts,tsx}", "packages/**/*.{ts,tsx}"],
+    files: ["**/*.{ts,cts,mts,tsx}"],
     languageOptions: {
       parser: tsParser,
     },
   },
   {
     files: testFiles,
+    languageOptions: {
+      globals: globals.node,
+    },
     rules: {
       "max-lines": "off",
       "max-lines-per-function": "off",
@@ -82,16 +121,11 @@ export default [
     },
   },
   {
-    files: [
-      "architecture-fitness.config.mjs",
-      "eslint.config.mjs",
-      "eslint-local-rules.test.js",
-      "eslint-local-rules/**/*.mjs",
-      "scripts/**/*.mjs",
-    ],
+    files: toolingFiles,
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "module",
+      globals: globals.node,
     },
     plugins: {
       import: importPlugin,
@@ -102,7 +136,7 @@ export default [
     },
   },
   {
-    files: ["eslint.config.mjs", "architecture-fitness.config.mjs"],
+    files: ["eslint.config.mjs"],
     rules: {
       "import/no-default-export": "off",
     },

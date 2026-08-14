@@ -14,6 +14,8 @@ const sourceFileExtensions = new Set([
   ".mjs",
   ".jsx",
   ".ts",
+  ".cts",
+  ".mts",
   ".tsx",
 ]);
 const testFilePattern = /\.(test|spec)\.[cm]?[jt]sx?$/u;
@@ -36,18 +38,23 @@ export function isProductionSourceFile(name) {
 }
 
 /**
- * Return whether a relative directory sits under an app or package workspace.
+ * Return whether a relative directory sits in a declared source root.
  *
  * @param {string} relativeDir The repository-relative directory path.
- * @returns {boolean} Whether the directory belongs to a workspace code tree.
+ * @param {string[]} sourceRoots Repository-relative source-root paths.
+ * @returns {boolean} Whether the directory belongs to a source tree.
  */
-export function isWorkspaceCodeDirectory(relativeDir) {
-  const segments = relativeDir.split(path.sep);
+export function isSourceCodeDirectory(relativeDir, sourceRoots) {
+  if (relativeDir.startsWith("..") || path.isAbsolute(relativeDir)) {
+    return false;
+  }
 
-  return (
-    segments.length >= 2 &&
-    (segments[0] === "apps" || segments[0] === "packages") &&
-    !relativeDir.startsWith("..")
+  const normalizedDirectory = path.normalize(relativeDir);
+
+  return sourceRoots.some(
+    (sourceRoot) =>
+      normalizedDirectory === path.normalize(sourceRoot) ||
+      normalizedDirectory.startsWith(`${path.normalize(sourceRoot)}${path.sep}`),
   );
 }
 

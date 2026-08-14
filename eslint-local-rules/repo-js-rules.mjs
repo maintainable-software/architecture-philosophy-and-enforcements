@@ -9,7 +9,7 @@ import {
   isBooleanName,
   isFunctionLikeVariableDeclarator,
   isProductionSourceFile,
-  isWorkspaceCodeDirectory,
+  isSourceCodeDirectory,
   markReportedDirectory,
   normalizeName,
   readDirectoryEntries,
@@ -155,9 +155,23 @@ export const repoJsRules = {
       type: "problem",
       docs: {
         description:
-          "Require every workspace code directory with production files to expose an index interface.",
+          "Require every source directory with production files to expose an index interface.",
       },
-      schema: [],
+      schema: [
+        {
+          type: "object",
+          properties: {
+            sourceRoots: {
+              type: "array",
+              items: { type: "string" },
+              minItems: 1,
+              uniqueItems: true,
+            },
+          },
+          required: ["sourceRoots"],
+          additionalProperties: false,
+        },
+      ],
       messages: {
         missingIndex:
           "Directory '{{directory}}' contains production source files but has no index interface.",
@@ -174,9 +188,10 @@ export const repoJsRules = {
 
           const directory = path.dirname(filename);
           const relativeDirectory = path.relative(repoRoot, directory);
+          const sourceRoots = context.options[0]?.sourceRoots ?? [];
 
           if (
-            !isWorkspaceCodeDirectory(relativeDirectory) ||
+            !isSourceCodeDirectory(relativeDirectory, sourceRoots) ||
             hasReportedDirectory(directory)
           ) {
             return;
