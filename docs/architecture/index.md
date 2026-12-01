@@ -18,7 +18,7 @@ boundaries, implementation conventions, and mechanical enforcement.
   **Tags:** architecture, decisions, rationale
 
 - [Architecture Principles](principles.md) — Principles for conceptual simplicity, explicit composition, late extraction, real-constraint-first optimization, and machine-legible code.
-  **Read when:** The task changes architecture philosophy or responsibility boundaries.
+  **Read when:** The task depends on a product data model or changes architecture philosophy or responsibility boundaries.
   **Tags:** architecture, principles, simplicity, boundaries
 
 - [Module Organization](module-organization.md) — Rules for monorepo and single-package layouts, conceptual workspaces, first-level modules, vertical slices, interfaces, composition, technical exceptions, and tests.

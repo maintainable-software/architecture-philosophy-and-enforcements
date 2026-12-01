@@ -129,6 +129,13 @@ it through a package root. Other workspaces can import that root when the
 boundary registry grants access. The registry gives this workspace the role
 `conceptual-package`.
 
+### Data Model
+
+The authoritative definition of the facts a product concept represents,
+including their types, relationships, and constraints. For example, an
+ordering module might define the allowed order statuses in a SQL schema.
+A TypeScript union generated from those values is a derived artifact.
+
 ### Documented Technical Exception
 
 A workspace or first-level module whose technical boundary is required by a

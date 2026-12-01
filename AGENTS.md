@@ -21,6 +21,11 @@
 
 ### Architecture Philosophy And Enforcements
 
+- Before implementing behavior that depends on product data, read the
+  canonical data model for the affected concept. Only the user may create or
+  change that model. If it appears incomplete or incorrect, report the issue
+  to the user and pause work that depends on it. See
+  [Model the data first](docs/architecture/principles.md#model-the-data-first).
 - When a task affects source layout, workspace or module boundaries, dependency
   direction, implementation conventions, or ESLint enforcement, follow the
   Architecture entry in `docs/index.md` to `docs/architecture/index.md` and

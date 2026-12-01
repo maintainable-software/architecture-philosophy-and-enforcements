@@ -13,6 +13,21 @@ tags:
 
 These principles constrain code, docs, and enforcement rules.
 
+## Model the data first
+
+Before implementing a feature, identify the facts it depends on and read their
+authoritative definitions in the owning concept's [data model](../DICTIONARY.md#data-model).
+The project may express the model in SQL, GraphQL, or another form. Use the
+project's existing tools to derive types, validators, and other artifacts
+where their content follows reliably from those definitions.
+
+Only the user may create or change the canonical model. If it appears to be
+missing a type or to define a relationship or constraint incorrectly, tell the
+user which definition is at issue and what the feature requires. Pause the
+affected implementation until the user supplies the model change or clarifies
+how to meet the requirement with the existing model. Adding the missing fact
+to a local type or generated file would bypass that decision.
+
 ## Conceptual simplicity beats technical convenience
 
 [Conceptual simplicity](../process/conceptual-simplicity.md) means distinct
