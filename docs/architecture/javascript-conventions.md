@@ -1,3 +1,15 @@
+---
+type: Reference
+title: JavaScript And TypeScript Conventions
+description: Conventions for data modeling, class exceptions, filename/export alignment, instruction-shaped functions, boolean names, JSDoc, and exports.
+tags:
+  - architecture
+  - javascript
+  - typescript
+  - naming
+  - jsdoc
+---
+
 # JavaScript And TypeScript Conventions
 
 This document defines repository-wide implementation conventions for JavaScript

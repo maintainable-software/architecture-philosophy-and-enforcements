@@ -1,3 +1,13 @@
+---
+type: Overview
+title: Architecture Overview
+description: Mental model for the architecture layer and the relationship between docs, the canonical boundary registry, ESLint, and tests.
+tags:
+  - architecture
+  - overview
+  - mental-model
+---
+
 # Architecture Overview
 
 This area defines reusable architecture philosophy and enforcement for both
@@ -21,7 +31,7 @@ Read [eslint.md](eslint.md) when changing mechanical enforcement.
 The intended model is:
 
 - architecture docs explain principles, terms, decisions, and exceptions
-- `boundaries.config.mjs` is the canonical executable dependency registry
+- `boundaries.config.mjs` is the canonical [boundary registry](../DICTIONARY.md#boundary-registry)
 - ESLint translates that registry into strict repository-wide checks and also
   enforces source-file conventions
 - tests prove the registry validator, translator, and local ESLint rules

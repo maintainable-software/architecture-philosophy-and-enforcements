@@ -1,10 +1,22 @@
+---
+type: Reference
+title: Architecture Principles
+description: Principles for conceptual simplicity, explicit composition, late extraction, real-constraint-first optimization, and machine-legible code.
+tags:
+  - architecture
+  - principles
+  - simplicity
+  - boundaries
+---
+
 # Architecture Principles
 
 These principles constrain code, docs, and enforcement rules.
 
 ## Conceptual simplicity beats technical convenience
 
-Simplicity means distinct concerns are not braided together behind one boundary.
+[Conceptual simplicity](../process/conceptual-simplicity.md) means distinct
+concerns are not braided together behind one boundary.
 
 Do not treat familiarity, proximity, or compact implementation as simplicity.
 

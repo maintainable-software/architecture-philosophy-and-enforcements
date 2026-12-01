@@ -1,0 +1,22 @@
+name: Documentation
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-docs.txt
+      - run: python -m pip install -r requirements-docs.txt
+      - run: python scripts/validate-docs.py
+      - run: python -m unittest discover -s scripts -p 'test_*.py'
+      - run: bash scripts/sync-skills.sh --check
+      - run: bash scripts/test-sync-skills.sh

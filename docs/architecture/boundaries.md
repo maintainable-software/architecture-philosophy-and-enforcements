@@ -1,3 +1,14 @@
+---
+type: Reference
+title: Boundary Registry
+description: Canonical registry schema and rules for workspace, module, composition, external, core, and test dependencies.
+tags:
+  - architecture
+  - boundaries
+  - dependencies
+  - registry
+---
+
 # Boundary Registry
 
 `boundaries.config.mjs` is the canonical executable registry for repository
@@ -56,7 +67,7 @@ independently because either shape may be justified by the concrete constraint.
 
 ## Module fields
 
-Each first-level module declares:
+Each [first-level module](../DICTIONARY.md#first-level-module) declares:
 
 - `architectureRole`: `conceptual-module`, `application-role`, or
   `documented-technical-exception`
@@ -65,7 +76,8 @@ Each first-level module declares:
 - `allowedExternalDependencies`: exact third-party import specifiers
 - `allowedCoreDependencies`: exact `node:` import specifiers
 
-An application role cannot be placed in a conceptual package. Technical module
+An [application role](../DICTIONARY.md#application-role) cannot be placed in
+a [conceptual package](../DICTIONARY.md#conceptual-package). Technical module
 exceptions make brownfield or generated structure visible without calling it a
 conceptual target.
 

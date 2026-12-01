@@ -4,6 +4,7 @@
 - [Dependency](#dependency)
 - [Decide The Target Shape](#decide-the-target-shape)
 - [Adopt The Template](#adopt-the-template)
+- [Validate Docs And Skills](#validate-docs-and-skills)
 - [Maintain The Architecture](#maintain-the-architecture)
 - [Technical Documentation](#technical-documentation)
 
@@ -40,12 +41,20 @@ maintain a parallel generic boundary graph.
 
 ## Dependency
 
-This template depends on `docs-driven-development-template`.
+This repository uses the [docs-driven development template](https://github.com/maintainable-software/docs-driven-development-template)
+to maintain its architecture guidance. Start at the [documentation index](docs/index.md)
+to find the architecture rules or the documentation workflow.
 
-Install that template first. This layer assumes the destination already has an
-indexed `docs/` system and agent rules for routing and maintaining global docs.
-Its architecture docs, `AGENTS.md` fragment, enforcement, and skills are merged
-into that existing workflow.
+Install or update that workflow in a destination repository before adopting the
+architecture layer. It supplies the OKF v0.2 indexes, documentation skills,
+validator, and Bash skill synchronizer. For an existing installation with
+`_index.md` files, follow the [migration guide](docs/process/transitional-docs.md#migrating-existing-template-repositories).
+
+Include `CLAUDE.md`, `scripts/sync-skills.sh`, and `scripts/test-sync-skills.sh`
+when installing the shared skills workflow. Older validator tests copy only
+`docs/` into a temporary directory, which breaks links to files elsewhere in
+the repository. The [updated tests](scripts/test_validate_docs.py) validate
+the real bundle in place and use a temporary fixture for regression cases.
 
 ## Decide The Target Shape
 
@@ -88,9 +97,9 @@ At a high level:
 2. Read the destination's instructions, manifests, build configuration, product
    docs, and current imports.
 3. Confirm topology if the evidence is ambiguous.
-4. Copy `docs/architecture/`, the relevant `AGENTS.md` rules,
-   `eslint-boundaries/`, `eslint-local-rules/`, both test suites, and the two
-   repository-local skills.
+4. Merge `docs/architecture/` and the architecture rules from `AGENTS.md`.
+   Copy `eslint-boundaries/`, `eslint-local-rules/`, both test suites and
+   their example registries, and the two architecture skills under `.agents/skills/`.
 5. Start `boundaries.config.mjs` from the
    [single-package example](examples/single-package/boundaries.config.mjs) or
    [monorepo example](examples/monorepo/boundaries.config.mjs), then replace all
@@ -98,22 +107,14 @@ At a high level:
 6. Merge `eslint.config.mjs`, package scripts, and development dependencies into
    the destination's existing configuration rather than overwriting unrelated
    rules.
-7. Add the architecture area to `docs/_index.md`.
-8. Validate every current source location and dependency edge, document real
-   exceptions, and run the repository's full checks.
-
-Suggested `docs/_index.md` entry:
-
-```markdown
-### Architecture
-
-- Path: `docs/architecture/_index.md`
-- Summary: Conceptual source organization, explicit dependency boundaries,
-  JavaScript and TypeScript conventions, and ESLint enforcement.
-- Read when: A task affects repository topology, source layout, workspaces,
-  modules, dependency direction, implementation conventions, or enforcement.
-- Tags: architecture, modules, boundaries, eslint, topology
-```
+7. Copy the Architecture entry from [the root index](docs/index.md#areas) into
+   the destination's `docs/index.md`. Merge the dictionary entries linked from
+   the architecture docs into the destination dictionary, adapting links to any
+   existing definitions.
+8. Run `bash scripts/sync-skills.sh` to generate Claude copies of the shared
+   skills. Validate the docs, check skill synchronization, and run the
+   destination's architecture checks, including source coverage and dependency
+   permissions.
 
 Greenfield repositories should start strict. Existing repositories should first
 inventory current structure and mark unavoidable technical workspaces or
@@ -127,6 +128,32 @@ npm run lint
 npm run test
 npm run check
 ```
+
+## Validate Docs And Skills
+
+From the repository root, set up the documentation validator with Python 3.12
+or newer. The dependencies are only needed for validation.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r requirements-docs.txt
+python3 scripts/validate-docs.py
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+After editing a shared skill under `.agents/skills/`, run the synchronizer and
+commit the generated copies and manifest alongside the source.
+
+```sh
+bash scripts/sync-skills.sh
+bash scripts/sync-skills.sh --check
+bash scripts/test-sync-skills.sh
+```
+
+The [documentation workflow](.github/workflows/docs.yml) runs the docs and skill
+checks on pushes and pull requests. The [shared skills guide](docs/process/skills.md)
+covers Bash requirements and recovery from conflicting edits.
 
 ## Maintain The Architecture
 
@@ -146,8 +173,8 @@ validator, adapter, both examples, tests, and the boundary and ESLint docs.
 
 ## Technical Documentation
 
-This section describes the repository's implementation and the intent of every
-tracked template file.
+This section describes the architecture layer. The [process overview](docs/process/README.md)
+explains the documentation workflow it uses.
 
 ### Architecture layers
 
@@ -198,7 +225,7 @@ The repository has four linked layers:
 
 ### Architecture docs
 
-`docs/architecture/_index.md`
+`docs/architecture/index.md`
 
 - Routes agents and readers to the smallest relevant architecture document.
 

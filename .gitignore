@@ -3,3 +3,7 @@ coverage/
 dist/
 .next/
 .turbo/
+/.obsidian/
+/docs/.obsidian/
+/.venv/
+__pycache__/

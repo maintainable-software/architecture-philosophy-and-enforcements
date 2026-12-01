@@ -62,10 +62,16 @@ agent instructions. Do not overwrite unrelated target rules.
 
 ## Install and adapt
 
-1. Ensure the docs-driven development template is already present.
+1. Ensure the destination has the current docs-driven development workflow.
+   For a legacy installation, follow `docs/process/transitional-docs.md` to
+   migrate its existing indexes and metadata before adding the architecture area.
+   If its docs tests copy the bundle outside the repository, adapt the fixture
+   as in `../../../scripts/test_validate_docs.py` so links to repository files resolve.
 2. Copy or merge `docs/architecture/`, the architecture `AGENTS.md` rules,
-   `eslint-boundaries/`, `eslint-local-rules/`, both test suites, and the adoption
-   and maintenance skills.
+   `eslint-boundaries/`, `eslint-local-rules/`, both test suites and their
+   example registries, and the adoption and maintenance skills under
+   `.agents/skills/`. Generate the destination's Claude skill copies with
+   `bash scripts/sync-skills.sh`.
 3. Create the target's `boundaries.config.mjs` from the selected example.
 4. Set broad `productionFiles` globs that cover every possible production
    source location, including locations for undeclared workspaces or modules.
@@ -77,8 +83,11 @@ agent instructions. Do not overwrite unrelated target rules.
 7. Merge `eslint.config.mjs`, package scripts, and compatible dependencies.
    Preserve target resolvers and add any real alias resolution the boundary
    plugin needs.
-8. Add the architecture area to `docs/_index.md` and record target-specific
-   concepts, exceptions, and migration intent in its architecture docs.
+8. Add the Architecture entry from the template's `docs/index.md` to the
+   destination's root index. Merge the dictionary entries linked from the
+   architecture area into `docs/DICTIONARY.md`, reconciling existing terms
+   and their links. Record target-specific concepts, exceptions, and migration
+   intent in the architecture docs and refresh their index entries if needed.
 9. Remove an older standalone architecture-fitness checker, its config, scripts,
    package command, docs, and agent references after its covered rules are
    represented by the new registry and ESLint tests.
@@ -90,7 +99,9 @@ mechanism rather than expanding scope silently.
 ## Verify adoption
 
 Run the target's formatter if it has one, then lint, the two template test
-suites, and the repository's broader checks. Confirm at minimum that:
+suites, and the repository's broader checks. Run
+`python3 scripts/validate-docs.py` and `bash scripts/sync-skills.sh --check`
+from the destination root. Confirm at minimum that:
 
 - both registry topology examples still validate
 - every current production source file is a declared module, composition file,

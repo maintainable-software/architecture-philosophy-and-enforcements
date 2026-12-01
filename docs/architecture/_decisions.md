@@ -1,3 +1,13 @@
+---
+type: Decision Record
+title: Architecture Decisions
+description: Rationale for conceptual boundaries, topology handling, one executable registry, and ESLint-based enforcement.
+tags:
+  - architecture
+  - decisions
+  - rationale
+---
+
 # Architecture Decisions
 
 ## Architecture rules have their own area

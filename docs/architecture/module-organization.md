@@ -1,3 +1,15 @@
+---
+type: Reference
+title: Module Organization
+description: Rules for monorepo and single-package layouts, conceptual workspaces, first-level modules, vertical slices, interfaces, composition, technical exceptions, and tests.
+tags:
+  - architecture
+  - modules
+  - source-layout
+  - topology
+  - concepts
+---
+
 # Module Organization
 
 This document defines product-agnostic source placement for monorepos and
@@ -5,9 +17,9 @@ single-package repositories. It applies to production source and its tests.
 
 ## Decide repository shape before source shape
 
-A monorepo contains multiple declared package or application workspaces. A
-single-package repository has one package boundary, even if its source contains
-many modules.
+A monorepo contains multiple declared package or application
+[workspaces](../DICTIONARY.md#workspace). A single-package repository has one
+package boundary, even if its source contains many modules.
 
 Use package-manager workspace declarations, manifests, build graphs, and
 independent publish or execution units as evidence. Do not classify a repository
@@ -28,9 +40,10 @@ Keep these questions separate:
 
 ## Use one production root per package boundary
 
-Production code normally begins under a declared source root such as `src/`.
-Package manifests, build configuration, generated metadata, lint configuration,
-and package-local docs remain outside it.
+Production code normally begins under a declared
+[source root](../DICTIONARY.md#source-root) such as `src/`. Package manifests,
+build configuration, generated metadata, lint configuration, and package-local
+docs remain outside it.
 
 `boundaries.config.mjs` declares each source root explicitly. The template does
 not require `apps/` and `packages/` names; those are conventional monorepo paths,
@@ -38,13 +51,15 @@ not architecture.
 
 ## Give monorepo workspaces conceptual roles
 
-An application workspace is a thin deployable shell. It owns startup,
+An application workspace is a thin, deployable
+[application shell](../DICTIONARY.md#application-shell). It owns startup,
 environment integration, framework entrypoints, and composition. Product
 behavior belongs in conceptual modules or conceptual package workspaces rather
 than accumulating in the shell.
 
-A package workspace should own a coherent product or application concept. A
-package boundary is justified when that concept has a useful public interface
+A package workspace should own a coherent product or application concept. Such
+a [conceptual package](../DICTIONARY.md#conceptual-package) is justified when
+that concept has a useful public interface
 and a focused reason to change. Package names such as `database`, `api`,
 `services`, `helpers`, or a framework name usually describe mechanisms, not
 concepts.
@@ -60,8 +75,9 @@ future reuse are not sufficient reasons.
 
 ## Make first-level source folders conceptual
 
-First-level folders inside a source root are architectural modules. They should
-name product concepts or, in an application shell, explicit application roles.
+First-level folders inside a source root are architectural
+[modules](../DICTIONARY.md#first-level-module). They should name product
+concepts or, in an application shell, explicit application roles.
 
 Good names let a reader answer what behavior or application responsibility the
 module owns. Generic first-level folders such as `controllers`, `services`,
@@ -74,11 +90,12 @@ inside their owning concept. A genuinely reused UI concept can become a module
 after concrete reuse establishes one owner; a generic component bucket is not a
 starting point.
 
-Application-role modules such as navigation or runtime orchestration are valid
-only when the role itself is a coherent application concept. A legacy or
-generated technical first-level folder must be registered as a documented
-technical exception with its concrete reason. Strict enforcement coverage must
-not be achieved by pretending that a technical bucket is conceptual.
+[Application-role modules](../DICTIONARY.md#application-role) such as navigation
+or runtime orchestration are valid only when the role itself is a coherent
+application concept. A legacy or generated technical first-level folder must be
+registered as a [documented technical exception](../DICTIONARY.md#documented-technical-exception)
+with its concrete reason. Strict enforcement coverage must not be achieved by
+pretending that a technical bucket is conceptual.
 
 ## Organize change paths as vertical slices
 
@@ -114,10 +131,10 @@ public contract and are disallowed by default.
 
 ## Keep composition narrow
 
-Source-root composition files such as `main.ts` or `main.tsx` may join multiple
-public module interfaces because composition is their one responsibility. They
-are declared individually in `boundaries.config.mjs` with explicit dependency
-permissions.
+Source-root [composition files](../DICTIONARY.md#composition-file) such as
+`main.ts` or `main.tsx` may join multiple public module interfaces because
+composition is their one responsibility. They are declared individually in
+`boundaries.config.mjs` with explicit dependency permissions.
 
 Executable entrypoints focus on startup and wiring and do not double as public
 export surfaces. If a framework requires a broader composition directory, model

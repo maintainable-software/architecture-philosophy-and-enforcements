@@ -1,3 +1,14 @@
+---
+type: Reference
+title: ESLint Enforcement
+description: ESLint boundary translation, strict coverage, local rules, resolution, tests, limits, and exception policy.
+tags:
+  - architecture
+  - eslint
+  - lint
+  - enforcement
+---
+
 # ESLint Enforcement
 
 ESLint is the template's default static enforcement surface for JavaScript and

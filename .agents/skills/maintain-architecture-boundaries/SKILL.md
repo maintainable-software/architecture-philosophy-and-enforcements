@@ -11,7 +11,7 @@ Treat a boundary change as an architecture decision, not merely a lint fix.
 
 Read:
 
-- `../../../docs/architecture/_index.md`
+- `../../../docs/architecture/index.md`
 - `../../../docs/architecture/module-organization.md`
 - `../../../docs/architecture/boundaries.md`
 - `../../../docs/architecture/eslint.md`

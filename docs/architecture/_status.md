@@ -1,3 +1,14 @@
+---
+type: Status
+title: Architecture Status
+description: Current enforced baseline and repository-specific adaptation points.
+tags:
+  - architecture
+  - status
+  - baseline
+  - adaptation
+---
+
 # Architecture Status
 
 ## Current baseline
@@ -10,7 +21,8 @@
 - Monorepo application workspaces are deployable composition shells.
 - Monorepo package workspaces represent product or application concepts unless
   a concrete technical constraint is recorded as an exception.
-- First-level folders in each source root represent conceptual modules or
+- First-level folders in each source root represent
+  [conceptual modules](../DICTIONARY.md#conceptual-module) or
   explicit application roles. Legacy or generated technical folders must be
   marked as documented technical exceptions rather than relabeled as concepts.
 - Second-level folders normally represent vertical slices, use cases, or focused
