@@ -33,6 +33,10 @@ boundaries, implementation conventions, and mechanical enforcement.
   **Read when:** The task affects JavaScript or TypeScript source shape.
   **Tags:** architecture, javascript, typescript, naming, jsdoc
 
+- [Test Writing Conventions](test-conventions.md) — Five conventions for writing tests that explain a failure through their names, setup, actions, and assertions.
+  **Read when:** Writing or reviewing unit, integration, end-to-end, or tooling tests.
+  **Tags:** architecture, testing, test-design
+
 - [ESLint Enforcement](eslint.md) — ESLint boundary translation, strict coverage, local rules, resolution, tests, limits, and exception policy.
   **Read when:** The task changes ESLint, the boundary translator or validator, local rules, resolvers, import forms, or lint exceptions.
   **Tags:** architecture, eslint, lint, enforcement

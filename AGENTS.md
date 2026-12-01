@@ -26,8 +26,9 @@
   change that model. If it appears incomplete or incorrect, report the issue
   to the user and pause work that depends on it. See
   [Model the data first](docs/architecture/principles.md#model-the-data-first).
-- When a task affects source layout, workspace or module boundaries, dependency
-  direction, implementation conventions, or ESLint enforcement, follow the
+- When writing or reviewing tests, or when a task affects source layout,
+  workspace or module boundaries, dependency direction, implementation
+  conventions, or ESLint enforcement, follow the
   Architecture entry in `docs/index.md` to `docs/architecture/index.md` and
   read the smallest sufficient set of documents.
 - Use `$adopt-architecture-template` when installing this architecture layer in

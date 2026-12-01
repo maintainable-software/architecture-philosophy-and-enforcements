@@ -34,7 +34,9 @@ The intended model is:
 - `boundaries.config.mjs` is the canonical [boundary registry](../DICTIONARY.md#boundary-registry)
 - ESLint translates that registry into strict repository-wide checks and also
   enforces source-file conventions
-- tests prove the registry validator, translator, and local ESLint rules
+- tests prove the registry validator, translator, and local ESLint rules.
+  The [test writing conventions](test-conventions.md) guide authors and
+  reviewers across all suites.
 - destination repositories document product-specific and framework-specific
   decisions without weakening the reusable defaults
 

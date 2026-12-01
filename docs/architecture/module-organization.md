@@ -173,6 +173,9 @@ inside a module may also use that module's internals.
 Production code never imports tests. If a tool requires a separate test tree,
 adapt the test descriptors deliberately and preserve the same ownership model.
 
+For the names, setup, and assertions inside a test, follow the
+[test writing conventions](test-conventions.md).
+
 ## Adopt existing repositories without laundering legacy structure
 
 Greenfield repositories start with the target model and strict coverage.

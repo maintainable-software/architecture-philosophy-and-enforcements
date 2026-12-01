@@ -262,6 +262,11 @@ The repository has four linked layers:
 - Defines data-over-classes, filename/export alignment, instruction-shaped
   functions, predicate naming, JSDoc, and named exports.
 
+`docs/architecture/test-conventions.md`
+
+- Defines how to write and review tests so a failure can be understood from
+  the name and the case itself.
+
 `docs/architecture/eslint.md`
 
 - Explains strict boundary generation, local rules, test behavior, resolution,

@@ -26,9 +26,9 @@ Start here to discover global documentation.
 
 ## Areas
 
-- [Architecture](architecture/index.md) — Conceptual source organization, explicit dependency boundaries, JavaScript and TypeScript conventions, and ESLint enforcement.
-  **Read when:** A task depends on a product data model or affects repository topology, source layout, workspaces, modules, dependency direction, implementation conventions, or enforcement.
-  **Tags:** architecture, modules, boundaries, eslint, topology
+- [Architecture](architecture/index.md) — Conceptual source organization, explicit dependency boundaries, JavaScript and TypeScript conventions, test writing, and ESLint enforcement.
+  **Read when:** Writing or reviewing tests, or when a task depends on a product data model or affects repository topology, source layout, workspaces, modules, dependency direction, implementation conventions, or enforcement.
+  **Tags:** architecture, modules, boundaries, eslint, topology, testing
 
 - [Process](process/index.md) — Repository-wide conventions for docs routing, maintenance, demand-driven context sufficiency and curation, and the split between global indexed docs and optional co-located docs.
   **Read when:** The task changes documentation workflow, repository instructions, indexing conventions, how agents discover or maintain docs, how missing task context is identified, clarified, and curated, or how shared agent skills are synchronized.
