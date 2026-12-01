@@ -97,7 +97,7 @@ test("require-directory-index reports production directories without index inter
   }
 });
 
-test("require-directory-index accepts configured index extensions", () => {
+test("require-directory-index accepts index.ts beside a JavaScript source file", () => {
   resetReportedDirectories();
   const workspaceFile = createWorkspaceFile("apps", "sample.js");
   const indexPath = path.join(path.dirname(workspaceFile.filePath), "index.ts");
@@ -124,7 +124,7 @@ test("require-directory-index accepts configured index extensions", () => {
   }
 });
 
-test("require-directory-index supports a single-package src root", () => {
+test("require-directory-index reports a missing index under a single-package src root", () => {
   resetReportedDirectories();
   const sourceFile = createWorkspaceFile("src", "sample.js");
 
@@ -190,39 +190,22 @@ test("primary-export-name matches kebab-case file names to exported functions", 
   );
 });
 
-test("predicate-boolean-names uses JSDoc boolean returns as the reliable trigger", () => {
+test("predicate-boolean-names requires a predicate name when JSDoc declares a boolean return", () => {
   ruleTester.run(
     "local/predicate-boolean-names",
     repoJsRules["predicate-boolean-names"],
     {
       valid: [
         {
-          code: [
-            "/**",
-            " * Return whether a job can run.",
-            " *",
-            " * @returns {boolean} Whether the job is runnable.",
-            " */",
-            "export function isJobRunnable() {",
-            "  return true;",
-            "}",
-          ].join("\n"),
-          filename: "packages/persistence/src/job-records.js",
+          code: "export function canRetryJob() { return true; }",
+        },
+        {
+          code: "/** @returns {boolean} */\nexport function isJobRunnable() { return true; }",
         },
       ],
       invalid: [
         {
-          code: [
-            "/**",
-            " * Return whether a job can run.",
-            " *",
-            " * @returns {boolean} Whether the job is runnable.",
-            " */",
-            "export function canRetryJob() {",
-            "  return true;",
-            "}",
-          ].join("\n"),
-          filename: "packages/persistence/src/job-records.js",
+          code: "/** @returns {boolean} */\nexport function canRetryJob() { return true; }",
           errors: [{ messageId: "predicateStyle" }],
         },
       ],
@@ -286,13 +269,12 @@ test("no-classes-for-data requires an explicit class exception tag", () => {
   );
 });
 
-test("require-directory-index test helper cleans up its temp workspace", () => {
-  const appsPath = path.join(repoRoot, "apps");
-  const tempEntries = fs.existsSync(appsPath)
-    ? fs
-        .readdirSync(appsPath)
-        .filter((entry) => entry.startsWith(".tmp-eslint-rules-"))
-    : [];
+test("cleaning up a workspace fixture removes its temporary directory", (t) => {
+  const fixture = createWorkspaceFile(".", "sample.js");
+  const directory = path.dirname(fixture.filePath);
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
 
-  assert.deepEqual(tempEntries, []);
+  assert.ok(fs.statSync(directory).isDirectory());
+  fixture.cleanup();
+  assert.equal(fs.existsSync(directory), false);
 });

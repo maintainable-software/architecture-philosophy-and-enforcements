@@ -15,66 +15,38 @@ import { boundaryConfig as monorepoConfig } from "./examples/monorepo/boundaries
 import { boundaryConfig as singlePackageConfig } from "./examples/single-package/boundaries.config.mjs";
 
 /**
- * Create an isolated repository with files for all example modules.
+ * Write a source file so ESLint can resolve local imports in the temporary repo.
  *
- * @param {object} config A valid boundary configuration.
- * @returns {{repoRoot: string, cleanup: () => void}} Fixture controls.
+ * @param {string} repoRoot The temporary repository root.
+ * @param {string} relativePath The file path relative to the repository.
+ * @param {string} source Source text to write.
+ * @returns {string} The absolute path passed to ESLint.
  */
-function createFixture(config) {
+function writeFile(repoRoot, relativePath, source) {
+  const filePath = path.join(repoRoot, relativePath);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, source);
+  return filePath;
+}
+
+/**
+ * Lint files using the real translator and the import targets named by the test.
+ *
+ * @param {import("node:test").TestContext} t Registers temporary repository cleanup.
+ * @param {object} config The boundary registry for this scenario.
+ * @param {string[]} [importTargets] Repository-relative files needed for import resolution.
+ * @returns {(relativePath: string, source: string) => Promise<import("eslint").Linter.LintMessage[]>}
+ * A function that lints a source file and returns its complete list of diagnostics.
+ */
+function createLintFixture(t, config, importTargets = []) {
   const repoRoot = fs.mkdtempSync(
     path.join(os.tmpdir(), "architecture-boundaries-"),
   );
+  t.after(() => fs.rmSync(repoRoot, { recursive: true, force: true }));
 
-  for (const workspace of Object.values(config.workspaces)) {
-    const sourceRoot = path.join(repoRoot, workspace.path, workspace.sourceRoot);
-
-    for (const moduleName of Object.keys(workspace.modules)) {
-      writeFile(sourceRoot, `${moduleName}/index.js`, "export {};\n");
-      writeFile(sourceRoot, `${moduleName}/internal.js`, "export {};\n");
-      writeFile(sourceRoot, `${moduleName}/helper.test.js`, "export {};\n");
-    }
-
-    for (const compositionFile of Object.keys(workspace.compositionFiles)) {
-      writeFile(sourceRoot, compositionFile, "export {};\n");
-    }
+  for (const target of importTargets) {
+    writeFile(repoRoot, target, "export {};\n");
   }
-
-  return {
-    repoRoot,
-    cleanup() {
-      fs.rmSync(repoRoot, { force: true, recursive: true });
-    },
-  };
-}
-
-/**
- * Write a fixture file below a known temporary source root.
- *
- * @param {string} sourceRoot The absolute source root.
- * @param {string} relativePath The relative file path.
- * @param {string} contents File contents.
- * @returns {void}
- */
-function writeFile(sourceRoot, relativePath, contents) {
-  const filePath = path.join(sourceRoot, relativePath);
-
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, contents);
-}
-
-/**
- * Lint one source file against the generated boundary configuration.
- *
- * @param {object} config A valid boundary configuration.
- * @param {string} repoRoot The absolute fixture root.
- * @param {string} relativeFile Repository-relative source file path.
- * @param {string} source Source text to lint.
- * @returns {Promise<import("eslint").ESLint.LintResult>} The lint result.
- */
-async function lintSource(config, repoRoot, relativeFile, source) {
-  const filePath = path.join(repoRoot, relativeFile);
-
-  writeFile(repoRoot, relativeFile, source);
 
   const eslint = new ESLint({
     cwd: repoRoot,
@@ -82,37 +54,50 @@ async function lintSource(config, repoRoot, relativeFile, source) {
     overrideConfig: [
       {
         files: ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
-        languageOptions: {
-          ecmaVersion: "latest",
-          sourceType: "module",
-        },
+        languageOptions: { ecmaVersion: "latest", sourceType: "module" },
       },
       createArchitectureBoundaryConfig({ boundaryConfig: config, repoRoot }),
     ],
   });
-  const [result] = await eslint.lintText(source, { filePath });
 
-  return result;
+  return async function lint(relativePath, source) {
+    const filePath = writeFile(repoRoot, relativePath, source);
+    const [result] = await eslint.lintText(source, { filePath });
+    return result.messages;
+  };
 }
 
 /**
- * Assert that a lint result contains a particular boundary-rule failure.
+ * Check the complete diagnostic list, including the import line and reported reason.
  *
- * @param {import("eslint").ESLint.LintResult} result The lint result.
- * @param {string} ruleId The expected rule identifier.
+ * @param {import("eslint").Linter.LintMessage[]} messages All diagnostics for one file.
+ * @param {string} ruleId Expected ESLint rule.
+ * @param {number} line Source line that should be rejected.
+ * @param {RegExp} reason Expected text identifying the rejected target or policy.
  * @returns {void}
  */
-function assertRuleFailure(result, ruleId) {
-  assert.ok(
-    result.messages.some((message) => message.ruleId === ruleId),
-    `Expected ${ruleId}; received ${JSON.stringify(result.messages)}`,
+function assertOnlyDiagnostic(messages, ruleId, line, reason) {
+  assert.deepEqual(
+    messages.map((message) => [message.ruleId, message.line]),
+    [[ruleId, line]],
+    JSON.stringify(messages, null, 2),
   );
+  assert.match(messages[0].message, reason);
 }
 
-test("both topology examples validate and produce source roots", () => {
+test("accepts the shipped single-package registry", () => {
   assert.equal(validateBoundaryConfig(singlePackageConfig), singlePackageConfig);
+});
+
+test("accepts the shipped monorepo registry", () => {
   assert.equal(validateBoundaryConfig(monorepoConfig), monorepoConfig);
+});
+
+test("returns the root src directory for the single-package example", () => {
   assert.deepEqual(getSourceRoots(singlePackageConfig), ["src"]);
+});
+
+test("returns the app and two package source roots for the monorepo example", () => {
   assert.deepEqual(getSourceRoots(monorepoConfig), [
     "apps/customer-portal/src",
     "packages/commerce/src",
@@ -120,300 +105,376 @@ test("both topology examples validate and produce source roots", () => {
   ]);
 });
 
-test("the registry rejects unknown references, cycles, globs, and vague exceptions", () => {
-  const unknownWorkspace = structuredClone(monorepoConfig);
-  unknownWorkspace.workspaces.portal.allowedWorkspaceDependencies.push("missing");
-  assert.throws(
-    () => validateBoundaryConfig(unknownWorkspace),
-    /unknown workspace 'missing'/u,
+test("rejects a workspace dependency on an unknown workspace", () => {
+  const config = structuredClone(monorepoConfig);
+  config.workspaces.portal.allowedWorkspaceDependencies = ["missing"];
+
+  assert.throws(() => validateBoundaryConfig(config), {
+    message: "Workspace 'portal' references unknown workspace 'missing'.",
+  });
+});
+
+test("rejects a dependency cycle from order-intake to order-history and back", () => {
+  const config = structuredClone(singlePackageConfig);
+  const modules = config.workspaces.application.modules;
+  modules["order-intake"].allowedModuleDependencies = ["order-history"];
+  modules["order-history"].allowedModuleDependencies = ["order-intake"];
+
+  assert.throws(() => validateBoundaryConfig(config), {
+    message: "module dependency graph for workspace 'application' contains a permitted cycle: " +
+      "order-intake -> order-history -> order-intake.",
+  });
+});
+
+test("rejects a wildcard in a module's external provider permissions", () => {
+  const config = structuredClone(singlePackageConfig);
+  const history = config.workspaces.application.modules["order-history"];
+  history.allowedExternalDependencies = ["@vendor/*"];
+
+  assert.throws(() => validateBoundaryConfig(config), {
+    message: "module 'application/order-history'.allowedExternalDependencies must contain exact external import specifiers.",
+  });
+});
+
+test("requires a reason for a technical workspace exception", () => {
+  const config = structuredClone(monorepoConfig);
+  const workspace = config.workspaces["generated-api"];
+  workspace.architectureRole = "documented-technical-exception";
+  delete workspace.exceptionReason;
+
+  assert.throws(() => validateBoundaryConfig(config), {
+    message: "workspace 'generated-api'.exceptionReason must explain the concrete technical exception.",
+  });
+});
+
+test("requires a reason for a technical module exception", () => {
+  const config = structuredClone(monorepoConfig);
+  const client = config.workspaces["generated-api"].modules.client;
+  client.architectureRole = "documented-technical-exception";
+  delete client.exceptionReason;
+
+  assert.throws(() => validateBoundaryConfig(config), {
+    message: "module 'generated-api/client'.exceptionReason must explain the concrete technical exception.",
+  });
+});
+
+test("a declared module edge allows the public index and rejects a private file", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.workspaces.portal.modules.checkout.allowedModuleDependencies = ["order-tracking"];
+  const lint = createLintFixture(t, config, [
+    "apps/customer-portal/src/order-tracking/index.js",
+    "apps/customer-portal/src/order-tracking/internal.js",
+  ]);
+
+  const messages = await lint(
+    "apps/customer-portal/src/checkout/use-order.js",
+    [
+      'import "../order-tracking/index.js";',
+      'import "../order-tracking/internal.js";',
+    ].join("\n"),
   );
 
-  const moduleCycle = structuredClone(singlePackageConfig);
-  moduleCycle.workspaces.application.modules["order-history"]
-    .allowedModuleDependencies.push("order-intake");
-  assert.throws(
-    () => validateBoundaryConfig(moduleCycle),
-    /permitted cycle/u,
-  );
-
-  const wildcardExternal = structuredClone(singlePackageConfig);
-  wildcardExternal.workspaces.application.modules["order-history"]
-    .allowedExternalDependencies.push("@vendor/*");
-  assert.throws(
-    () => validateBoundaryConfig(wildcardExternal),
-    /exact external import specifiers/u,
-  );
-
-  const unexplainedException = structuredClone(monorepoConfig);
-  delete unexplainedException.workspaces["generated-api"].exceptionReason;
-  assert.throws(
-    () => validateBoundaryConfig(unexplainedException),
-    /must explain the concrete technical exception/u,
-  );
-
-  const unexplainedModule = structuredClone(monorepoConfig);
-  delete unexplainedModule.workspaces["generated-api"].modules.client
-    .exceptionReason;
-  assert.throws(
-    () => validateBoundaryConfig(unexplainedModule),
-    /must explain the concrete technical exception/u,
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    2,
+    /to elements of type "module:portal\/order-tracking"/u,
   );
 });
 
-test("declared module edges work only through the target public index", async () => {
-  const fixture = createFixture(monorepoConfig);
-  const sourceFile = "apps/customer-portal/src/checkout/use-order.js";
+test("reports a file in an undeclared module of a registered workspace", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.workspaces.portal.modules = {};
+  config.workspaces.portal.compositionFiles = {};
+  const lint = createLintFixture(t, config);
 
-  try {
-    const publicResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "../order-tracking/index.js";\n',
-    );
-    const privateResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "../order-tracking/internal.js";\n',
-    );
+  const messages = await lint(
+    "apps/customer-portal/src/undeclared/example.js",
+    "export {};",
+  );
 
-    assert.equal(publicResult.errorCount, 0);
-    assertRuleFailure(privateResult, "boundaries/dependencies");
-  } finally {
-    fixture.cleanup();
-  }
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/no-unknown-files",
+    1,
+    /does not belong to any known element/u,
+  );
 });
 
-test("undeclared modules and workspaces are reported as unknown files", async () => {
-  const fixture = createFixture(monorepoConfig);
+test("reports an undeclared workspace inside a production source glob", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.productionFiles = ["apps/*/src/**/*.js"];
+  const lint = createLintFixture(t, config);
 
-  try {
-    const moduleResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      "apps/customer-portal/src/undeclared/example.js",
-      "export const value = 1;\n",
-    );
-    const workspaceResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      "apps/undeclared/src/new-concept/example.js",
-      "export const value = 1;\n",
-    );
+  const messages = await lint("apps/undeclared/src/new-concept/example.js", "export {};");
 
-    assertRuleFailure(moduleResult, "boundaries/no-unknown-files");
-    assertRuleFailure(workspaceResult, "boundaries/no-unknown-files");
-  } finally {
-    fixture.cleanup();
-  }
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/no-unknown-files",
+    1,
+    /does not belong to any known element/u,
+  );
 });
 
-test("workspace imports require a declared dependency and exact package root", async () => {
-  const fixture = createFixture(monorepoConfig);
-  const sourceFile = "apps/customer-portal/src/checkout/use-commerce.js";
+test("a declared workspace edge allows its exact package root and rejects a package subpath", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.workspaces.portal.allowedWorkspaceDependencies = ["commerce"];
+  config.workspaces.commerce.packageName = "@example/commerce";
+  const lint = createLintFixture(t, config);
 
-  try {
-    const allowedResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "@example/commerce";\n',
-    );
-    const subpathResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "@example/commerce/private.js";\n',
-    );
-    const undeclaredResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "@example/not-declared";\n',
-    );
+  const messages = await lint(
+    "apps/customer-portal/src/checkout/use-commerce.js",
+    [
+      'import "@example/commerce";',
+      'import "@example/commerce/private.js";',
+    ].join("\n"),
+  );
 
-    assert.equal(
-      allowedResult.errorCount,
-      0,
-      JSON.stringify(allowedResult.messages),
-    );
-    assertRuleFailure(subpathResult, "boundaries/dependencies");
-    assertRuleFailure(undeclaredResult, "boundaries/dependencies");
-  } finally {
-    fixture.cleanup();
-  }
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    2,
+    /module source "@example\/commerce"/u,
+  );
 });
 
-test("relative imports cannot bypass workspace package interfaces", async () => {
-  const fixture = createFixture(monorepoConfig);
+test("rejects the exact package root of a registered workspace when the importing workspace has no edge", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.workspaces.portal.allowedWorkspaceDependencies = [];
+  config.workspaces.commerce.packageName = "@example/commerce";
+  const lint = createLintFixture(t, config);
 
-  try {
-    const result = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      "apps/customer-portal/src/checkout/use-commerce.js",
-      'import "../../../../packages/commerce/src/ordering/index.js";\n',
-    );
+  const messages = await lint(
+    "apps/customer-portal/src/checkout/use-commerce.js",
+    'import "@example/commerce";',
+  );
 
-    assertRuleFailure(result, "boundaries/dependencies");
-  } finally {
-    fixture.cleanup();
-  }
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    1,
+    /module source "@example\/commerce"/u,
+  );
 });
 
-test("external and Node.js core dependencies use exact owner allow-lists", async () => {
-  const fixture = createFixture(monorepoConfig);
-  const sourceFile = "apps/customer-portal/src/checkout/use-provider.js";
+test("rejects a relative import into a workspace even when its package root is permitted", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.workspaces.portal.allowedWorkspaceDependencies = ["commerce"];
+  const lint = createLintFixture(t, config, ["packages/commerce/src/ordering/index.js"]);
 
-  try {
-    const externalResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "react";\n',
-    );
-    const arbitraryResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "left-pad";\n',
-    );
-    const coreResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      sourceFile,
-      'import "node:fs";\n',
-    );
+  const messages = await lint(
+    "apps/customer-portal/src/checkout/use-commerce.js",
+    'import "../../../../packages/commerce/src/ordering/index.js";',
+  );
 
-    assert.equal(externalResult.errorCount, 0);
-    assertRuleFailure(arbitraryResult, "boundaries/dependencies");
-    assertRuleFailure(coreResult, "boundaries/dependencies");
-  } finally {
-    fixture.cleanup();
-  }
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    1,
+    /to elements of type "module:commerce\/ordering"/u,
+  );
 });
 
-test("export, require, and dynamic import cannot bypass dependency rules", async () => {
-  const fixture = createFixture(monorepoConfig);
+test("only the module that lists react may import it", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  const modules = config.workspaces.portal.modules;
+  modules.checkout.allowedExternalDependencies = ["react"];
+  modules["order-tracking"].allowedExternalDependencies = [];
+  const lint = createLintFixture(t, config);
 
-  try {
-    const result = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      "apps/customer-portal/src/checkout/use-provider.js",
-      [
-        'export { value } from "@example/not-declared";',
-        'const provider = require("left-pad");',
-        'await import("left-pad");',
-        "void provider;",
-      ].join("\n"),
-    );
-    const dependencyFailures = result.messages.filter(
-      (message) => message.ruleId === "boundaries/dependencies",
-    );
+  const checkout = await lint(
+    "apps/customer-portal/src/checkout/view.js",
+    'import "react";',
+  );
+  const tracking = await lint(
+    "apps/customer-portal/src/order-tracking/view.js",
+    'import "react";',
+  );
 
-    assert.equal(dependencyFailures.length, 3);
-  } finally {
-    fixture.cleanup();
-  }
+  assert.deepEqual(checkout, []);
+  assertOnlyDiagnostic(tracking, "boundaries/dependencies", 1, /module source "react"/u);
 });
 
-test("production cannot import tests, while tests can use module internals", async () => {
-  const fixture = createFixture(monorepoConfig);
-  const productionFile = "apps/customer-portal/src/checkout/use-helper.js";
-  const testFile = "apps/customer-portal/src/checkout/use-helper.test.js";
+test("only the module that lists node:fs may import it", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  const modules = config.workspaces.portal.modules;
+  modules.checkout.allowedCoreDependencies = [];
+  modules["order-tracking"].allowedCoreDependencies = ["node:fs"];
+  const lint = createLintFixture(t, config);
 
-  try {
-    const productionResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      productionFile,
-      'import "./helper.test.js";\n',
-    );
-    const testResult = await lintSource(
-      monorepoConfig,
-      fixture.repoRoot,
-      testFile,
-      'import "./internal.js";\n',
-    );
+  const checkout = await lint(
+    "apps/customer-portal/src/checkout/storage.js",
+    'import "node:fs";',
+  );
+  const tracking = await lint(
+    "apps/customer-portal/src/order-tracking/storage.js",
+    'import "node:fs";',
+  );
 
-    assertRuleFailure(productionResult, "boundaries/dependencies");
-    assert.equal(testResult.errorCount, 0);
-  } finally {
-    fixture.cleanup();
-  }
+  assertOnlyDiagnostic(checkout, "boundaries/dependencies", 1, /module source "node:fs"/u);
+  assert.deepEqual(tracking, []);
 });
 
-test("single-package composition files use explicit module permissions", async () => {
-  const fixture = createFixture(singlePackageConfig);
+for (const [syntax, statement] of [
+  ["a re-export", 'export { price } from "left-pad";'],
+  ["require()", 'require("left-pad");'],
+  ["dynamic import()", 'await import("left-pad");'],
+]) {
+  test(`rejects an undeclared provider accessed through ${syntax}`, async (t) => {
+    const config = structuredClone(monorepoConfig);
+    config.workspaces.portal.modules.checkout.allowedExternalDependencies = [];
+    const lint = createLintFixture(t, config);
 
-  try {
-    const allowedResult = await lintSource(
-      singlePackageConfig,
-      fixture.repoRoot,
-      "src/main.ts",
-      'import "./order-intake/index.js";\n',
-    );
-    const privateResult = await lintSource(
-      singlePackageConfig,
-      fixture.repoRoot,
-      "src/main.ts",
-      'import "./order-intake/internal.js";\n',
-    );
-    const testResult = await lintSource(
-      singlePackageConfig,
-      fixture.repoRoot,
-      "src/main.ts",
-      'import "./order-intake/helper.test.js";\n',
-    );
-    const providerSubpathResult = await lintSource(
-      singlePackageConfig,
-      fixture.repoRoot,
-      "src/main.ts",
-      'import "dotenv/config";\n',
-    );
-    const otherProviderSubpathResult = await lintSource(
-      singlePackageConfig,
-      fixture.repoRoot,
-      "src/main.ts",
-      'import "dotenv/other";\n',
-    );
+    const messages = await lint("apps/customer-portal/src/checkout/use-provider.js", statement);
 
-    assert.equal(allowedResult.errorCount, 0);
-    assertRuleFailure(privateResult, "boundaries/dependencies");
-    assertRuleFailure(testResult, "boundaries/dependencies");
-    assert.equal(providerSubpathResult.errorCount, 0);
-    assertRuleFailure(otherProviderSubpathResult, "boundaries/dependencies");
-  } finally {
-    fixture.cleanup();
-  }
+    assertOnlyDiagnostic(
+      messages,
+      "boundaries/dependencies",
+      1,
+      /module source "left-pad"/u,
+    );
+  });
+}
+
+test("a production module cannot import a test helper in its own module", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.testFilePatterns = ["**/*.test.js"];
+  const lint = createLintFixture(t, config, [
+    "apps/customer-portal/src/checkout/helper.test.js",
+  ]);
+
+  const messages = await lint(
+    "apps/customer-portal/src/checkout/use-helper.js",
+    'import "./helper.test.js";',
+  );
+
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    1,
+    /^Production code may not import test files\.$/u,
+  );
 });
 
-test("tests receive only explicit test provider permissions", async () => {
-  const fixture = createFixture(singlePackageConfig);
+test("a colocated test can import private files in its own module", async (t) => {
+  const config = structuredClone(monorepoConfig);
+  config.testFilePatterns = ["**/*.test.js"];
+  const lint = createLintFixture(t, config, [
+    "apps/customer-portal/src/checkout/internal.js",
+  ]);
 
-  try {
-    const allowedResult = await lintSource(
-      singlePackageConfig,
-      fixture.repoRoot,
-      "src/order-intake/provider.test.js",
-      'import "vitest";\nimport "node:assert/strict";\n',
-    );
-    const deniedResult = await lintSource(
-      singlePackageConfig,
-      fixture.repoRoot,
-      "src/order-intake/provider.test.js",
-      'import "left-pad";\n',
-    );
+  const messages = await lint(
+    "apps/customer-portal/src/checkout/use-helper.test.js",
+    'import "./internal.js";',
+  );
 
-    assert.equal(
-      allowedResult.errorCount,
-      0,
-      JSON.stringify(allowedResult.messages),
-    );
-    assertRuleFailure(deniedResult, "boundaries/dependencies");
-  } finally {
-    fixture.cleanup();
-  }
+  assert.deepEqual(messages, []);
+});
+
+test("a composition file may import a declared module's index and cannot import its private files", async (t) => {
+  const config = structuredClone(singlePackageConfig);
+  const main = config.workspaces.application.compositionFiles["main.ts"];
+  main.allowedModuleDependencies = ["order-intake"];
+  const lint = createLintFixture(t, config, [
+    "src/order-intake/index.js",
+    "src/order-intake/internal.js",
+  ]);
+
+  const messages = await lint(
+    "src/main.ts",
+    [
+      'import "./order-intake/index.js";',
+      'import "./order-intake/internal.js";',
+    ].join("\n"),
+  );
+
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    2,
+    /to elements of type "module:application\/order-intake"/u,
+  );
+});
+
+test("a composition file rejects a private test helper", async (t) => {
+  const config = structuredClone(singlePackageConfig);
+  const main = config.workspaces.application.compositionFiles["main.ts"];
+  main.allowedModuleDependencies = ["order-intake"];
+  config.testFilePatterns = ["**/*.test.js"];
+  const lint = createLintFixture(t, config, ["src/order-intake/helper.test.js"]);
+
+  const messages = await lint("src/main.ts", 'import "./order-intake/helper.test.js";');
+
+  assert.deepEqual(messages.map((message) => message.ruleId), ["boundaries/dependencies"]);
+});
+
+test("a composition file can import only the listed external provider subpath", async (t) => {
+  const config = structuredClone(singlePackageConfig);
+  const main = config.workspaces.application.compositionFiles["main.ts"];
+  main.allowedExternalDependencies = ["dotenv/config"];
+  const lint = createLintFixture(t, config);
+
+  const messages = await lint(
+    "src/main.ts",
+    [
+      'import "dotenv/config";',
+      'import "dotenv/other";',
+    ].join("\n"),
+  );
+
+  assertOnlyDiagnostic(messages, "boundaries/dependencies", 2, /module source "dotenv"/u);
+});
+
+test("a global test-only provider is available in tests and denied in production", async (t) => {
+  const config = structuredClone(singlePackageConfig);
+  config.testAllowedExternalDependencies = ["vitest"];
+  config.workspaces.application.modules["order-intake"].allowedExternalDependencies = [];
+  const lint = createLintFixture(t, config);
+
+  const spec = await lint("src/order-intake/provider.test.js", 'import "vitest";');
+  const production = await lint("src/order-intake/provider.js", 'import "vitest";');
+
+  assert.deepEqual(spec, []);
+  assertOnlyDiagnostic(production, "boundaries/dependencies", 1, /module source "vitest"/u);
+});
+
+test("a global test-only Node.js permission is available in tests and denied in production", async (t) => {
+  const config = structuredClone(singlePackageConfig);
+  config.testAllowedCoreDependencies = ["node:assert/strict"];
+  config.workspaces.application.modules["order-intake"].allowedCoreDependencies = [];
+  const lint = createLintFixture(t, config);
+
+  const spec = await lint(
+    "src/order-intake/provider.test.js",
+    'import "node:assert/strict";',
+  );
+  const production = await lint(
+    "src/order-intake/provider.js",
+    'import "node:assert/strict";',
+  );
+
+  assert.deepEqual(spec, []);
+  assertOnlyDiagnostic(
+    production,
+    "boundaries/dependencies",
+    1,
+    /module source "node:assert"/u,
+  );
+});
+
+test("a colocated test can use a module-approved provider and rejects an unlisted provider", async (t) => {
+  const config = structuredClone(singlePackageConfig);
+  config.testAllowedExternalDependencies = [];
+  config.workspaces.application.modules["order-intake"].allowedExternalDependencies = ["zod"];
+  const lint = createLintFixture(t, config);
+
+  const messages = await lint(
+    "src/order-intake/provider.test.js",
+    [
+      'import "zod";',
+      'import "left-pad";',
+    ].join("\n"),
+  );
+
+  assertOnlyDiagnostic(messages, "boundaries/dependencies", 2, /module source "left-pad"/u);
 });
