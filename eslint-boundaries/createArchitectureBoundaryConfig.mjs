@@ -97,6 +97,7 @@ function createFileDescriptors(config) {
 /** Create allow policies directly from declared owners and edges. */
 function createDependencyPolicies(config) {
   const policies = [];
+  const productionFileSelectors = [{ file: { isUnknown: true } }];
 
   for (const [workspaceId, workspace] of Object.entries(config.workspaces)) {
     for (const [moduleName, permissions] of Object.entries(workspace.modules)) {
@@ -115,6 +116,7 @@ function createDependencyPolicies(config) {
       workspace.compositionFiles,
     )) {
       const from = compositionSelector(workspaceId, filePath);
+      productionFileSelectors.push(from);
 
       policies.push(
         ...createPublicModulePolicies(
@@ -142,7 +144,7 @@ function createDependencyPolicies(config) {
     );
   }
 
-  return [...policies, ...createProductionToTestPolicies()];
+  return [...policies, ...productionFileSelectors.map(disallowTestImports)];
 }
 
 /** Create same-module, declared-edge, provider, and parent-index policies. */
@@ -243,17 +245,17 @@ function splitModuleSpecifier(specifier) {
   };
 }
 
-/** Prevent module and composition production files from importing tests. */
-function createProductionToTestPolicies() {
-  const disallow = {
+/**
+ * Deny test imports after the owner's allow-list has been applied.
+ * @param {object} from Selector for production module files or a declared composition file.
+ * @returns {object} The final dependency policy for these files.
+ */
+function disallowTestImports(from) {
+  return {
+    from,
     disallow: { to: { file: { categories: "test:*" } } },
     message: "Production code may not import test files.",
   };
-
-  return [
-    { from: { file: { isUnknown: true } }, ...disallow },
-    { from: { file: { categories: "composition:*" } }, ...disallow },
-  ];
 }
 
 /** Select a declared module. */

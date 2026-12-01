@@ -396,7 +396,7 @@ test("a composition file may import a declared module's index and cannot import 
   );
 });
 
-test("a composition file rejects a private test helper", async (t) => {
+test("a composition file reports the production-to-test violation for a private test helper", async (t) => {
   const config = structuredClone(singlePackageConfig);
   const main = config.workspaces.application.compositionFiles["main.ts"];
   main.allowedModuleDependencies = ["order-intake"];
@@ -405,7 +405,38 @@ test("a composition file rejects a private test helper", async (t) => {
 
   const messages = await lint("src/main.ts", 'import "./order-intake/helper.test.js";');
 
-  assert.deepEqual(messages.map((message) => message.ruleId), ["boundaries/dependencies"]);
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    1,
+    /^Production code may not import test files\.$/u,
+  );
+});
+
+test("a composition file cannot import a permitted public index classified as a test", async (t) => {
+  const config = structuredClone(singlePackageConfig);
+  const main = config.workspaces.application.compositionFiles["main.ts"];
+  main.allowedModuleDependencies = ["order-intake"];
+  config.testFilePatterns = ["**/index.ts"];
+  const lint = createLintFixture(t, config, [
+    "src/order-intake/index.js",
+    "src/order-intake/index.ts",
+  ]);
+
+  const messages = await lint(
+    "src/main.ts",
+    [
+      'import "./order-intake/index.js";',
+      'import "./order-intake/index.ts";',
+    ].join("\n"),
+  );
+
+  assertOnlyDiagnostic(
+    messages,
+    "boundaries/dependencies",
+    2,
+    /^Production code may not import test files\.$/u,
+  );
 });
 
 test("a composition file can import only the listed external provider subpath", async (t) => {

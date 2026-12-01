@@ -80,6 +80,10 @@ remain active.
 Boundary tests are scoped to declared source roots. Root-level tests for the
 template's own tooling are linted as tooling rather than product source.
 
+The translator applies the production-to-test prohibition to each declared
+[composition file](../DICTIONARY.md#composition-file) using its exact category.
+The prohibition takes precedence over that file's import permissions.
+
 `eslint-boundaries.test.js` proves registry validation and both topology
 translations, including public index access, unknown coverage, package-root
 access, provider allow-lists, relative workspace bypasses, and production/test

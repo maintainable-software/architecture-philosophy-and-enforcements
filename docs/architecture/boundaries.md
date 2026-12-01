@@ -115,7 +115,9 @@ only for the module, composition file, or test policy that lists it. If code
 needs a provider subpath such as `react-dom/client`, list that exact subpath.
 Wildcard provider permissions are invalid.
 
-Production files cannot import files matched as tests. Tests may use module
+Production files cannot import files matched as tests. This also applies when a
+[composition file](../DICTIONARY.md#composition-file) has permission to import
+a public module index and that index matches a test pattern. Tests may use module
 internals in their own module and all same-workspace module public interfaces.
 They inherit declared workspace package access and receive the explicit global
 test external/core permissions.
