@@ -73,7 +73,7 @@ def command_timeout(deadline):
 
 def active_network(deadline):
     result = subprocess.run(
-        [IP, "-json", "-4", "address", "show", "up", "scope", "global"],
+        [IP, "-json", "address", "show", "up", "scope", "global"],
         check=False, capture_output=True, timeout=command_timeout(deadline),
     )
     if result.returncode != 0:
