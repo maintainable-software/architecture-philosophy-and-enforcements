@@ -112,6 +112,22 @@ def network_identity(descriptor, gateway):
     return peers[0]
 
 
+def verify_ssh_policy(output, role):
+    policy = {}
+    for line in output.splitlines():
+        fields = line.split(maxsplit=1)
+        if fields:
+            policy.setdefault(fields[0].lower(), []).append(fields[1].strip() if len(fields) == 2 else "")
+    # sshd -T may repeat AllowUsers; no earlier user or scalar may be hidden by
+    # a later line, including a differently cased directive name.
+    users = {user for value in policy.get("allowusers", []) for user in value.split()}
+    require(all(policy.get(name) == [value] for name, value in {
+        "passwordauthentication": "no", "kbdinteractiveauthentication": "no", "permitrootlogin": "no",
+        "pubkeyauthentication": "yes", "authenticationmethods": "publickey",
+    }.items()) and users == ({"operator", "deploy"} if role == "app" else {"operator"}),
+            "Installed SSH policy differs from enrolled administrative access")
+
+
 def observe(expected):
     require(os.geteuid() == 0, "Installed observation requires noninteractive root authority")
     descriptor, manifest = expected["descriptor"], expected["manifest"]
@@ -153,12 +169,7 @@ def observe(expected):
             "Installed EFI bootloader or generation entry is absent")
     if prefix == "/":
         command("systemctl", "is-active", "homelab-enrolled-identity.service", "sshd.service")
-        policy = dict(line.split(" ", 1) for line in command("sshd", "-T").splitlines() if " " in line)
-        require(all(policy.get(name) == value for name, value in {
-            "passwordauthentication": "no", "kbdinteractiveauthentication": "no", "permitrootlogin": "no",
-            "pubkeyauthentication": "yes", "authenticationmethods": "publickey",
-        }.items()) and set(policy.get("allowusers", "").split()) == ({"operator", "deploy"} if role == "app" else {"operator"}),
-                "Installed SSH policy differs from enrolled administrative access")
+        verify_ssh_policy(command("sshd", "-T"), role)
     return dict(schema_version=1, role=role, domain_uuid=domain, boot_id=boot, system=system,
                 revision=release["revision"], disk=disk, mac=peer[1], ipv4=peer[2],
                 host_key_verified=True, age_recipient_verified=True, permissions_verified=True,

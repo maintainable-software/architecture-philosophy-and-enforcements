@@ -5,6 +5,8 @@ from copy import deepcopy
 import os
 import json
 from pathlib import Path
+import runpy
+import socket
 import stat
 import struct
 import tempfile
@@ -16,9 +18,9 @@ import xml.etree.ElementTree as ET
 from homelab_bootstrap import handoff_installed, require_up_state, start_installed, verify_installed
 from homelab_domain import domain_xml, verify_domain_xml
 from homelab_install import descriptor_for, validate_installation
-from homelab_install_transport import install_over_forward, stage_identity
+from homelab_install_transport import install_over_forward, stage_identity, verified_forward
 from homelab_installer_ssh import ssh_options
-from homelab_observe_os import in_root, network_identity
+from homelab_observe_os import in_root, network_identity, verify_ssh_policy
 from homelab_ssh_proxy import relay
 from test_homelab_lifecycle import boot_identity, fixture
 
@@ -205,10 +207,49 @@ class FirstInstallTransportTests(unittest.TestCase):
         inner = ssh_options(Path("/hosts"), Path("/key"), proxy="/fixed/proxy", host_alias="builder.lab.test")
         self.assertIn("ClearAllForwardings=no", outer)
         self.assertIn("ClearAllForwardings=yes", inner)
+        self.assertIn("PermitLocalCommand=no", outer)
+        self.assertIn("PermitLocalCommand=no", inner)
         combined = inner + ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"]
         self.assertLess(combined.index("StrictHostKeyChecking=yes"), combined.index("StrictHostKeyChecking=no"))
         self.assertIn("ProxyCommand=/fixed/proxy", inner)
         self.assertIn("RequestTTY=no", inner)
+
+    def test_private_wrapper_preserves_nix_readiness_options_without_weakening_pins_or_direct_probes(self):
+        ssh = "/nix/store/" + "a" * 32 + "-openssh/bin/ssh"
+        process = Mock(pid=123, poll=lambda: None)
+        nix_args = ["root@builder.lab.test", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                    "-oPermitLocalCommand=yes", "-oLocalCommand=echo started", "--", "nix-store", "--serve", "--write"]
+        with tempfile.TemporaryDirectory() as name, socket.socket(socket.AF_UNIX) as listener:
+            root = Path(name)
+            socket_path = root / "ssh.sock"
+            listener.bind(str(socket_path))
+            socket_path.chmod(0o600)
+            with patch("homelab_install_transport.shutil.which", return_value=ssh), \
+                 patch("homelab_install_transport.Path.resolve", lambda path, **_: path), \
+                 patch("homelab_install_transport.subprocess.Popen", return_value=process) as spawn, \
+                 patch("homelab_install_transport.ssh_run") as probe, \
+                 patch("homelab_install_transport.stop_process"), \
+                 verified_forward("builder.lab.test", Path("/hosts"), Path("/key"), root, root) as forward:
+                self.assertIn("PermitLocalCommand=no", spawn.call_args.args[0])
+                self.assertIn("PermitLocalCommand=no", probe.call_args.args[0])
+                self.assertIn("PermitLocalCommand=no", forward["options"])
+                with patch("sys.argv", [str(root / "ssh"), *nix_args]), patch("os.execv") as execute:
+                    runpy.run_path(str(root / "ssh"), run_name="__main__")
+                executable, argv = execute.call_args.args
+                self.assertEqual(executable, ssh)
+                self.assertEqual(argv[-len(nix_args):], nix_args)
+                fixed = argv[:-len(nix_args)]
+                self.assertEqual(fixed[:6], [ssh, "-F", "/dev/null", "-T", "-i", "/key"])
+                self.assertFalse(any("LocalCommand" in option for option in fixed))
+                for option in ("StrictHostKeyChecking=yes", 'UserKnownHostsFile="/hosts"',
+                               "GlobalKnownHostsFile=/dev/null", "HostKeyAlgorithms=ssh-ed25519",
+                               "HostKeyAlias=builder.lab.test", "IdentityAgent=none", "IdentitiesOnly=yes",
+                               "ProxyCommand=" + str(root / "connect"), "ProxyJump=none",
+                               "ClearAllForwardings=yes", "RequestTTY=no", "ControlMaster=no",
+                               "PasswordAuthentication=no", "KbdInteractiveAuthentication=no"):
+                    self.assertIn(option, fixed)
+                self.assertLess(argv.index("StrictHostKeyChecking=yes"), argv.index("StrictHostKeyChecking=no"))
+                self.assertLess(argv.index('UserKnownHostsFile="/hosts"'), argv.index("UserKnownHostsFile=/dev/null"))
 
     def test_replaced_unix_socket_is_refused_before_any_stream_relay(self):
         info = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o600, st_uid=os.geteuid(), st_dev=1, st_ino=2)
@@ -250,6 +291,50 @@ class MountedRootObservationTests(unittest.TestCase):
             (root / "escape").symlink_to("../outside")
             with self.assertRaisesRegex(RuntimeError, "escapes"):
                 in_root(root, "/escape")
+
+
+class InstalledSshPolicyTests(unittest.TestCase):
+    scalar_policy = "\n".join(("PermitRootLogin no", "PubkeyAuthentication yes", "PasswordAuthentication no",
+                               "KbdInteractiveAuthentication no", "AuthenticationMethods publickey")) + "\n"
+
+    def test_mixed_case_policy_accepts_builder_and_repeated_app_users(self):
+        verify_ssh_policy(self.scalar_policy + "AllowUsers operator\n", "builder")
+        verify_ssh_policy(self.scalar_policy + "AllowUsers operator\nAllowUsers deploy\n", "app")
+
+    def test_lowercase_policy_accepts_users_on_one_line(self):
+        verify_ssh_policy(self.scalar_policy.lower() + "allowusers operator deploy\n", "app")
+
+    def test_extra_users_cannot_be_hidden_by_later_allowusers_lines(self):
+        for extra in ("root", "intruder", "*"):
+            policy = self.scalar_policy + f"AllowUsers {extra}\nallowusers operator\nAllowUsers deploy\n"
+            with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "Installed SSH policy"):
+                verify_ssh_policy(policy, "app")
+
+    def test_allowed_users_must_match_the_role_exactly(self):
+        for role, users in (("builder", "operator deploy"), ("app", "operator"), ("builder", "")):
+            with self.subTest(role=role, users=users), self.assertRaisesRegex(RuntimeError, "Installed SSH policy"):
+                verify_ssh_policy(self.scalar_policy + "AllowUsers " + users, role)
+
+    def test_each_scalar_must_have_its_exact_required_value(self):
+        for old, new in (("PermitRootLogin no", "PermitRootLogin prohibit-password"),
+                         ("PubkeyAuthentication yes", "PubkeyAuthentication no"),
+                         ("PasswordAuthentication no", "PasswordAuthentication yes"),
+                         ("KbdInteractiveAuthentication no", "KbdInteractiveAuthentication yes"),
+                         ("AuthenticationMethods publickey", "AuthenticationMethods any"),
+                         ("AuthenticationMethods publickey", "AuthenticationMethods publickey password")):
+            with self.subTest(setting=new), self.assertRaisesRegex(RuntimeError, "Installed SSH policy"):
+                verify_ssh_policy(self.scalar_policy.replace(old, new) + "AllowUsers operator", "builder")
+
+    def test_earlier_weak_scalar_cannot_be_hidden_by_a_later_secure_value(self):
+        policy = "PASSWORDauthentication yes\n" + self.scalar_policy + "AllowUsers operator"
+        with self.assertRaisesRegex(RuntimeError, "Installed SSH policy"):
+            verify_ssh_policy(policy, "builder")
+
+    def test_missing_or_repeated_scalar_is_not_accepted(self):
+        for line in self.scalar_policy.splitlines():
+            for policy in (self.scalar_policy.replace(line + "\n", ""), self.scalar_policy + line + "\n"):
+                with self.subTest(setting=line, policy=policy), self.assertRaisesRegex(RuntimeError, "Installed SSH policy"):
+                    verify_ssh_policy(policy + "AllowUsers operator", "builder")
 
 
 if __name__ == "__main__":

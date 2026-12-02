@@ -139,9 +139,15 @@ def verified_forward(hostname, known_hosts, key, scratch, helpers):
         ssh_run(inner, hostname, "true", timeout=30)
         # The pinned package puts its runtime tools before PATH but OpenSSH
         # after PATH. This wrapper also covers ssh-copy-id and Nix's ssh child.
+        # Nix supplies PermitLocalCommand=yes and LocalCommand=echo started for
+        # connection readiness. Omit only this wrapper's earlier prohibition;
+        # regular SSH, the outer forward and our direct probes keep it.
+        wrapper_options = inner.copy()
+        local_command = wrapper_options.index("PermitLocalCommand=no")
+        del wrapper_options[local_command - 1:local_command + 1]
         wrapper = helpers / "ssh"
         new_file(wrapper, ("#!" + python + " -I\nimport os, sys\nos.execv(" + repr(real_ssh)
-                 + ", " + repr(inner) + " + sys.argv[1:])\n").encode(), 0o700)
+                 + ", " + repr(wrapper_options) + " + sys.argv[1:])\n").encode(), 0o700)
         yield dict(options=inner, proxy=str(launcher), path=str(helpers), process=process)
         require(process.poll() is None, "Authenticated installer forwarding ended unexpectedly")
     finally:
