@@ -1,23 +1,28 @@
 """Isolated failure-boundary tests; never connect to libvirt or open enrolled disks.
 
-Run with the prepared shell: python3 -B -m unittest discover -s scripts -p test_homelab_lifecycle.py
+Run with standard Python: python3 -B -m unittest discover -s scripts -p test_homelab_lifecycle.py
+The libvirt bindings are imported only at live boundaries; selected constants
+are supplied locally in tests that exercise those boundaries with fake domains.
 Real descriptor handoff is a separate, explicitly journaled just lab-fd-smoke.
 """
 
 import base64
 from copy import deepcopy
+from contextlib import nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
-from homelab_disk_state import identity
+from homelab_disk_state import identity, write_json
 from homelab_domain import domain_xml, exact_source, stop_gracefully, verify_domain_xml
 from homelab_fd import observe_descriptor_disk, start_from_descriptor
+from homelab_fd_smoke import require_missing_group_refusal, retire_failed_smoke, smoke_xml
 from homelab_installer_console import PREFIX, parse_identity, verify_identity
 from homelab_installer_ssh import trust_boot, verify_guest_disk
 from homelab_network import check_network_conflicts
@@ -102,6 +107,21 @@ class DomainOwnershipTests(unittest.TestCase):
         ET.SubElement(root.find("./devices/disk"), "address", type="pci", bus="0x01", slot="0x00")
         verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
 
+    def test_only_the_observed_q35_input_audio_and_watchdog_defaults_are_accepted(self):
+        record, disk = fixture()
+        root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))
+        self.assertEqual([node.attrib for node in root.findall("./devices/input")],
+                         [dict(type="mouse", bus="ps2"), dict(type="keyboard", bus="ps2")])
+        self.assertEqual(root.find("./devices/audio").attrib, dict(id="1", type="none"))
+        self.assertEqual(root.find("./devices/watchdog").attrib, dict(model="itco", action="reset"))
+        verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
+        for kind, attribute, value in (("input", "type", "tablet"), ("audio", "type", "pulseaudio"),
+                                        ("watchdog", "action", "poweroff")):
+            changed = deepcopy(root)
+            changed.find("./devices/" + kind).set(attribute, value)
+            with self.subTest(kind=kind), self.assertRaisesRegex(RuntimeError, "Unexpected " + kind):
+                verify_domain_xml(ET.tostring(changed), record, "builder", disk, dict(uid=0, gid=0))
+
     def test_root_cannot_fall_back_to_a_real_path_or_a_backing_file(self):
         record, disk = fixture()
         root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))
@@ -176,6 +196,115 @@ class DescriptorStartupTests(unittest.TestCase):
         block = dict(inserted=dict(drv="qcow2", file="/mnt/ssd/root.qcow2", ro=False, image={"virtual-size": 80 * 1024**3}))
         with patch("homelab_fd.qmp", return_value=[block]), self.assertRaisesRegex(RuntimeError, "descriptor-backed"):
             observe_descriptor_disk(Mock(), fixture()[1])
+
+
+class MissingGroupRefusalTests(unittest.TestCase):
+    def test_libvirt_spelled_out_descriptor_error_for_the_exact_group_is_accepted(self):
+        # This is the actual failed trial's group, which contains no "fd".
+        group = "smoke_1db29dfe19df40829a682178eed42f92"
+        error = Mock()
+        error.get_error_code.return_value = 8  # VIR_ERR_INVALID_ARG
+        error.get_error_message.return_value = (
+            "invalid argument: file descriptor group 'smoke_1db29dfe19df40829a682178eed42f92' was not associated with the domain")
+        with patch.dict("sys.modules", libvirt=SimpleNamespace(VIR_ERR_INVALID_ARG=8)):
+            require_missing_group_refusal(error, group)
+
+    def test_group_containing_fd_cannot_make_an_unrelated_refusal_pass(self):
+        group = "smoke_fd292323232343238323232323232323"
+        exact = f"invalid argument: file descriptor group '{group}' was not associated with the domain"
+        for code, message in ((8, f"operation failed: could not open '{group}'"),
+                              (8, "invalid argument: file descriptor group 'another_group' was not associated with the domain"),
+                              (999, exact), (8, exact + "; unrelated refusal")):
+            error = Mock()
+            error.get_error_code.return_value = code
+            error.get_error_message.return_value = message
+            with self.subTest(code=code, message=message), patch.dict("sys.modules", libvirt=SimpleNamespace(VIR_ERR_INVALID_ARG=8)):
+                with self.assertRaisesRegex(RuntimeError, "specifically for its missing FD group"):
+                    require_missing_group_refusal(error, group)
+
+    def test_successful_unassociated_start_never_counts_as_a_refusal(self):
+        with patch.dict("sys.modules", libvirt=SimpleNamespace(VIR_ERR_INVALID_ARG=8)):
+            with self.assertRaisesRegex(RuntimeError, "specifically for its missing FD group"):
+                require_missing_group_refusal(None, "smoke_fd292323232343238323232323232323")
+
+
+def retirement_fixture(state):
+    source_run = "run-ABCDEFGHIJ"
+    operation = "run-KLMNOPQRST"
+    source_directory = state / "operations" / source_run
+    output = state / "operations" / operation
+    reports = state / "reports"
+    token = "1db29dfe19df40829a682178eed42f92"
+    directory = source_directory / ("fd-smoke-" + token)
+    for path in (state / "operations", source_directory, output, reports, directory):
+        path.mkdir(mode=0o700)
+    record = dict(token=token, operation=source_run, uuid="bc58134c-c8bb-4fad-b677-5f3ec43c158b",
+                  name="homelab-fd-smoke-" + token[:16], source=str(directory / "deliberately-absent.qcow2"),
+                  fdgroup="smoke_" + token, status="needs-reconciliation", boots=[])
+    path = directory / "synthetic.qcow2"
+    path.touch(mode=0o600)
+    record["disk"] = dict(path=str(path), file_identity=identity(path.stat()), logical_bytes=16 * 1024**2,
+                          allocation_id="b4c4ff91-3185-4a0d-ae06-f623c0aae9f5", serial="hfd-" + token[:16])
+    write_json(source_directory / "record.json", dict(id=source_run, operation="lab-fd-smoke", status="incomplete"))
+    write_json(directory / "record.json", record)
+    confirmed_xml = reports / "failed-domain.xml"
+    confirmed_xml.touch(mode=0o600)
+    confirmed_xml.write_text(smoke_xml(record))
+    domain = Mock()
+    domain.UUIDString.return_value = record["uuid"]
+    domain.name.return_value = record["name"]
+    domain.isPersistent.return_value = True
+    domain.isActive.return_value = False
+    domain.autostart.return_value = False
+    domain.hasManagedSaveImage.return_value = False
+    domain.state.return_value = (5, 6)
+    domain.XMLDesc.return_value = confirmed_xml.read_text()
+    conn = Mock()
+    conn.listAllDomains.side_effect = [[domain], []]
+    return record, domain, conn, (state, source_run, record["uuid"], confirmed_xml, operation, output)
+
+
+class SmokeRetirementTests(unittest.TestCase):
+    def test_only_confirmed_shutoff_definition_is_removed_and_original_evidence_is_retained(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            record, domain, conn, arguments = retirement_fixture(Path(temporary))
+            original_record = Path(record["disk"]["path"]).with_name("record.json")
+            original_bytes = original_record.read_bytes()
+            with patch.dict("sys.modules", libvirt=SimpleNamespace(VIR_DOMAIN_SHUTOFF=5, VIR_DOMAIN_XML_INACTIVE=2)), \
+                    patch("homelab_fd_smoke.connection", return_value=nullcontext(conn)):
+                result = retire_failed_smoke(*arguments)
+            domain.undefine.assert_called_once_with()
+            domain.destroy.assert_not_called()
+            domain.createWithFlags.assert_not_called()
+            self.assertTrue(result["domain_removed"])
+            self.assertTrue(result["image_retained"])
+            self.assertEqual(identity(Path(record["disk"]["path"]).stat()), record["disk"]["file_identity"])
+            self.assertEqual(original_record.read_bytes(), original_bytes)
+            self.assertEqual(json.loads(Path(result["evidence"]).read_text())["status"], "verified")
+
+    def test_changed_xml_active_domain_image_identity_and_collisions_refuse_retirement(self):
+        for mismatch in ("xml", "active", "image", "collision"):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as temporary:
+                record, domain, conn, arguments = retirement_fixture(Path(temporary))
+                if mismatch == "xml":
+                    root = ET.fromstring(domain.XMLDesc.return_value)
+                    ET.SubElement(root.find("devices"), "channel", type="unix")
+                    domain.XMLDesc.return_value = ET.tostring(root, encoding="unicode")
+                elif mismatch == "active":
+                    domain.isActive.return_value = True
+                elif mismatch == "image":
+                    # Preserve the old inode so a newly created path cannot reuse it.
+                    path = Path(record["disk"]["path"])
+                    path.rename(path.with_suffix(".retained"))
+                    path.touch(mode=0o600)
+                else:
+                    conn.listAllDomains.side_effect = [[domain, domain]]
+                with patch.dict("sys.modules", libvirt=SimpleNamespace(VIR_DOMAIN_SHUTOFF=5, VIR_DOMAIN_XML_INACTIVE=2)), \
+                        patch("homelab_fd_smoke.connection", return_value=nullcontext(conn)):
+                    with self.assertRaises(RuntimeError):
+                        retire_failed_smoke(*arguments)
+                domain.undefine.assert_not_called()
+                domain.destroy.assert_not_called()
 
 
 class GuestDiskTests(unittest.TestCase):

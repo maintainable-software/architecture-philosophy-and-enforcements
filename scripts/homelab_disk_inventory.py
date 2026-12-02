@@ -104,5 +104,3 @@ def inspect_configuration(args, state):
         else:
             site.new_directories()
         yield inventory, site, policy, proof
-
-

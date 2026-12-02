@@ -1,14 +1,17 @@
 """A bounded disposable proof of the production FD bridge, before enrolled disks are touched."""
 
+import hashlib
 import os
 from pathlib import Path
+import re
 import time
 import uuid
 import xml.etree.ElementTree as ET
 
-import libvirt
-
-from homelab_disk_state import identity, private, require, same_identity, sync_directory, write_json
+from homelab_disk_state import (
+    RUN_ID, canonical, identity, private, read_bytes, read_json, require, same_identity,
+    sync_directory, write_json,
+)
 from homelab_disk_storage import command, inspect_image
 from homelab_domain import exact_source
 from homelab_enrollment_store import private_directory
@@ -56,6 +59,8 @@ def verify_smoke_domain(domain, record):
 
 
 def quit_paused(domain, record):
+    import libvirt
+
     verify_smoke_domain(domain, record)
     require(domain.state(0)[0] == libvirt.VIR_DOMAIN_PAUSED,
             "Disposable proof guest unexpectedly executed; preserve it for inspection")
@@ -71,7 +76,18 @@ def quit_paused(domain, record):
     require(not domain.isActive(), "Paused disposable QEMU did not exit; preserve resources for reconciliation")
 
 
+def require_missing_group_refusal(error, fdgroup):
+    import libvirt
+
+    expected = f"invalid argument: file descriptor group '{fdgroup}' was not associated with the domain"
+    require(error is not None and error.get_error_code() == libvirt.VIR_ERR_INVALID_ARG
+            and error.get_error_message() == expected,
+            "Unassociated startup did not fail specifically for its missing FD group")
+
+
 def fd_smoke(state, operation, report_dir, revision):
+    import libvirt
+
     token = uuid.uuid4().hex
     directory = report_dir / ("fd-smoke-" + token)
     private_directory(directory)
@@ -124,9 +140,8 @@ def fd_smoke(state, operation, report_dir, revision):
                 try:
                     domain.createWithFlags(libvirt.VIR_DOMAIN_START_PAUSED)
                 except libvirt.libvirtError as error:
-                    failed = str(error)
-                require(failed is not None and "fd" in failed.lower() and record["fdgroup"] in failed,
-                        "Unassociated startup did not fail specifically for its missing FD group")
+                    failed = error
+                require_missing_group_refusal(failed, record["fdgroup"])
                 require(not domain.isActive(), "Unassociated startup unexpectedly created a process")
                 start_from_descriptor(domain, record, record["disk"], descriptor, recheck, paused=True)
                 verify_smoke_domain(domain, record)
@@ -163,3 +178,77 @@ def fd_smoke(state, operation, report_dir, revision):
     finally:
         if descriptor is not None:
             os.close(descriptor)
+
+
+def retire_failed_smoke(state, source_run, expected_uuid, confirmed_xml, operation, report_dir):
+    """Retire only an unbooted, reconciled disposable definition; keep all evidence."""
+    import libvirt
+
+    require(RUN_ID.fullmatch(source_run) and source_run != operation, "Select an earlier smoke operation")
+    source_directory = state / "operations" / source_run
+    private(source_directory, directory=True)
+    source_operation = read_json(source_directory / "record.json")
+    require(source_operation.get("id") == source_run and source_operation.get("operation") == "lab-fd-smoke"
+            and source_operation.get("status") == "incomplete",
+            "Retirement requires an original smoke operation reconciled incomplete")
+    records = list(source_directory.glob("fd-smoke-*/record.json"))
+    require(len(records) == 1, "Original operation must contain exactly one disposable record")
+    record_path = records[0]
+    directory = record_path.parent
+    private(directory, directory=True)
+    record = read_json(record_path)
+    token = record["token"]
+    require(re.fullmatch(r"[0-9a-f]{32}", token) and directory.name == "fd-smoke-" + token
+            and str(uuid.UUID(expected_uuid)) == expected_uuid == record["uuid"]
+            and record.get("operation") == source_run and record.get("status") == "needs-reconciliation"
+            and record.get("boots") == [] and record.get("name") == "homelab-fd-smoke-" + token[:16]
+            and record.get("fdgroup") == "smoke_" + token
+            and record.get("source") == str(directory / "deliberately-absent.qcow2"),
+            "Disposable record does not match the confirmed unbooted fixture")
+    disk = record["disk"]
+    path = directory / "synthetic.qcow2"
+    require(disk.get("path") == str(path) and disk.get("logical_bytes") == 16 * 1024**2
+            and disk.get("serial") == "hfd-" + token[:16], "Unexpected disposable image record")
+    confirmed_xml = canonical(confirmed_xml)
+    require(confirmed_xml.is_relative_to(state / "reports") or confirmed_xml.is_relative_to(source_directory),
+            "Confirmed XML must be retained in private operator evidence")
+    expected_xml = read_bytes(confirmed_xml).decode()
+    normalized_xml = ET.canonicalize(expected_xml, strip_text=True, rewrite_prefixes=True)
+    proof_path = report_dir / "fd-smoke-retirement.json"
+    proof = dict(source_operation=source_run, source_record=str(record_path), uuid=expected_uuid,
+                 confirmed_xml=str(confirmed_xml), confirmed_xml_sha256=hashlib.sha256(expected_xml.encode()).hexdigest(),
+                 retained_image=disk, status="planned")
+
+    with connection() as conn:
+        matches = [domain for domain in conn.listAllDomains(0)
+                   if domain.UUIDString() == expected_uuid or domain.name() == record["name"]]
+        require(len(matches) == 1, "Disposable UUID/name is absent or collides; no retirement attempted")
+        domain = matches[0]
+
+        def recheck():
+            verify_smoke_domain(domain, record)
+            require(not domain.isActive() and domain.state(0)[0] == libvirt.VIR_DOMAIN_SHUTOFF,
+                    "Disposable must remain shut off; retirement never stops a guest")
+            current_xml = domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE)
+            require(ET.canonicalize(current_xml, strip_text=True, rewrite_prefixes=True) == normalized_xml,
+                    "Disposable XML differs from the confirmed failure evidence")
+            same_identity(path, disk["file_identity"])
+
+        recheck()
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            require(identity(os.fstat(descriptor)) == disk["file_identity"], "Disposable image changed while opening")
+            proof["image_identity"] = identity(os.fstat(descriptor))
+            write_json(proof_path, proof)  # Durable intent precedes the only mutation.
+            recheck()
+            domain.undefine()
+            require(not any(item.UUIDString() == expected_uuid or item.name() == record["name"]
+                            for item in conn.listAllDomains(0)), "Disposable definition remains after retirement")
+            same_identity(path, disk["file_identity"])
+            require(identity(os.fstat(descriptor)) == disk["file_identity"], "Retained disposable image changed")
+        finally:
+            os.close(descriptor)
+    proof.update(status="verified", domain_removed=True, image_retained=True, original_evidence_retained=True)
+    write_json(proof_path, proof)
+    return dict(evidence=str(proof_path), source_operation=source_run, uuid=expected_uuid,
+                domain_removed=True, image_retained=True, enrolled_disks_opened=False)

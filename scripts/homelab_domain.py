@@ -58,6 +58,11 @@ def domain_xml(record, role, disk, dac):
     serial = ET.SubElement(devices, "serial", type="pty")
     ET.SubElement(serial, "target", type="isa-serial", port="0")
     ET.SubElement(ET.SubElement(devices, "console", type="pty"), "target", type="serial", port="0")
+    # These are the pinned Q35 defaults also emitted by libvirt normalization.
+    ET.SubElement(devices, "input", type="mouse", bus="ps2")
+    ET.SubElement(devices, "input", type="keyboard", bus="ps2")
+    ET.SubElement(devices, "audio", id="1", type="none")
+    ET.SubElement(devices, "watchdog", model="itco", action="reset")
     ET.SubElement(devices, "memballoon", model="none")
     return ET.tostring(root, encoding="unicode")
 
@@ -114,8 +119,16 @@ def verify_domain_xml(xml, record, role, disk, dac):
             and labels[0].findtext("label") == f"+{dac['uid']}:+{dac['gid']}", "QEMU security identity changed")
     devices = root.find("devices")
     require(devices is not None and {child.tag for child in devices} <=
-            {"emulator", "disk", "controller", "interface", "serial", "console", "memballoon"},
+            {"emulator", "disk", "controller", "interface", "serial", "console", "input", "audio", "watchdog", "memballoon"},
             "Unexpected shared filesystem, socket, host device or other guest device")
+    inputs = devices.findall("input")
+    require(len(inputs) == 2 and sorted(node.get("type", "") for node in inputs) == ["keyboard", "mouse"]
+            and all(node.attrib == dict(type=node.get("type"), bus="ps2") and not list(node) for node in inputs),
+            "Unexpected input device")
+    for kind, attributes in (("audio", dict(id="1", type="none")), ("watchdog", dict(model="itco", action="reset"))):
+        nodes = devices.findall(kind)
+        require(len(nodes) == 1 and nodes[0].attrib == attributes and not list(nodes[0]),
+                f"Unexpected {kind} device")
     require(devices.findtext("emulator") == record["emulator"], "Recorded QEMU executable changed")
     images = devices.findall("disk")
     require(len(images) == 2, "Installer must have exactly root disk and read-only ISO; backup stays detached")

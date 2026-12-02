@@ -7,14 +7,13 @@ import os
 from pathlib import Path
 import re
 
-import libvirt
-import libvirt_qemu
-
 from homelab_disk_state import identity, require
 
 
 @contextmanager
 def connection():
+    import libvirt
+
     # Failures are reported through bounded operation reports, without libvirt's
     # default unsolicited stderr dump of paths/XML.
     libvirt.registerErrorHandler(lambda _context, _error: None, None)
@@ -39,14 +38,21 @@ def start_from_descriptor(domain, guest, disk, descriptor, recheck, *, paused=Fa
     require(identity(os.fstat(descriptor)) == disk["file_identity"], "Startup descriptor differs from the enrolled file")
     source = Path(guest["source"])
     require(not source.exists() and not source.is_symlink(), "Descriptor-only source must stay absent")
+    flags = 0
+    if paused:
+        import libvirt
+
+        flags = libvirt.VIR_DOMAIN_START_PAUSED
     recheck()
     domain.FDAssociate(guest["fdgroup"], [descriptor], 0)
-    domain.createWithFlags(libvirt.VIR_DOMAIN_START_PAUSED if paused else 0)
+    domain.createWithFlags(flags)
     recheck()  # A hostile rename cannot redirect the FD; retain the VM on detected drift.
     require(domain.isActive(), "Descriptor-bound domain did not start")
 
 
 def qmp(domain, execute, arguments=None):
+    import libvirt_qemu
+
     request = dict(execute=execute)
     if arguments is not None:
         request["arguments"] = arguments

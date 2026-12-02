@@ -23,7 +23,7 @@ from homelab_disk_storage import inspect_image
 from homelab_domain import domain_xml, lookup_domain, stop_gracefully, verify_domain
 from homelab_enrollment_store import native_private_site
 from homelab_fd import connection, observe_descriptor_disk, start_from_descriptor
-from homelab_fd_smoke import fd_smoke
+from homelab_fd_smoke import fd_smoke, retire_failed_smoke
 from homelab_installer_console import console_identity, verify_identity
 from homelab_installer_ssh import trust_boot, verify_installer_ssh
 from homelab_lab_assets import ensure_nvram, retain_assets
@@ -40,6 +40,9 @@ Run inside the pinned nix develop shell (Python now includes libvirt-python):
   just lab-status                    read-only ownership/runtime observation
   just lab-down                      graceful ACPI shutdown, preserving state
 Direct entry: bash scripts/homelab-lab.sh ACTION [OPTIONS]
+Retire a reconciled, unbooted disposable definition after inspecting its evidence:
+  bash scripts/homelab-lab.sh fd-smoke-retire --from-run RUN_ID \\
+    --expect-uuid UUID --confirmed-xml /absolute/private/evidence/domain.xml
 
 This is the bounded installer increment. Both installers ready means DHCP/DNS,
 console-derived per-boot host trust, strict operator-key SSH and exact blank
@@ -75,7 +78,15 @@ evidence. The proof and failure resources stay beneath operations/RUN_ID/.
 Its normal entry is supervised by a 240-second timeout (then a five-second kill
 grace); timeout retains recorded resources for reconciliation.
 
-up/down/fd-smoke acquire homelab-operation.sh once. Any failure retains partial
+fd-smoke-retire accepts only an earlier lab-fd-smoke run reconciled incomplete,
+one recorded unbooted fixture, its confirmed UUID and a private XML snapshot under
+that run or operator reports. It requires the exact inactive owned domain XML,
+no name/UUID collision, and the same private image inode before undefining. It
+never starts/stops a domain or removes an image. The original synthetic image,
+record and failure evidence remain in place; a new journaled run retains the
+retirement proof. A mismatch refuses before mutation. It is not a smoke pass.
+
+up/down/fd-smoke/fd-smoke-retire acquire homelab-operation.sh once. Any failure retains partial
 owned state and writes bounded private evidence in that run. Before retry:
   bash scripts/homelab-operation.sh status
   just lab-status
@@ -239,6 +250,10 @@ def run_operation(state, args):
         if args.action == "fd-smoke":
             report["proof"] = fd_smoke(state, operation, observation.parent, revision)
             message = "Disposable descriptor-only startup passed twice; no enrolled disks opened."
+        elif args.action == "fd-smoke-retire":
+            report["proof"] = retire_failed_smoke(state, args.from_run, args.expect_uuid, args.confirmed_xml,
+                                                  operation, observation.parent)
+            message = "Confirmed inactive disposable definition retired; original synthetic image and evidence retained."
         elif args.action == "up":
             message = installers_up(state, args, operation, revision, report, save, observation.parent)
         else:
@@ -257,13 +272,19 @@ def run_operation(state, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=COMMAND_GUIDE,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("up", "down", "status", "fd-smoke"))
+    parser.add_argument("action", choices=("up", "down", "status", "fd-smoke", "fd-smoke-retire"))
     parser.add_argument("--installers-only", action="store_true", help="explicit bounded up; builder installation remains pending")
     parser.add_argument("--doctor-run", help="select accepted storage proof for a first disk allocation")
+    parser.add_argument("--from-run", help="original reconciled smoke run for fd-smoke-retire")
+    parser.add_argument("--expect-uuid", help="confirmed disposable UUID for fd-smoke-retire")
+    parser.add_argument("--confirmed-xml", type=Path, help="private confirmed inactive XML for fd-smoke-retire")
     args = parser.parse_args()
     require(not args.installers_only or args.action == "up", "--installers-only belongs to up")
     require(args.action != "up" or args.installers_only,
             "Full lab-up bootstrap is pending. Use just lab-up --installers-only for the bounded installer stage.")
+    retirement = (args.from_run, args.expect_uuid, args.confirmed_xml)
+    require(all(retirement) if args.action == "fd-smoke-retire" else not any(retirement),
+            "fd-smoke-retire requires --from-run, --expect-uuid and --confirmed-xml; other actions do not accept them")
     os.umask(0o077)
     state = state_directory()
     if args.action == "status":
@@ -278,8 +299,10 @@ def main():
         revision = checkout()
         native_private_site(state)
     intent = f"Lab {args.action}; installers-only={args.installers_only}; revision {revision}; owned record {state / 'lab/record.json'}"
+    if args.action == "fd-smoke-retire":
+        intent += f"; original run {args.from_run}; confirmed disposable UUID {args.expect_uuid}; XML {args.confirmed_xml}"
     child = ["python3", "-B", str(Path(__file__).resolve()), *sys.argv[1:]]
-    if args.action == "fd-smoke":
+    if args.action in ("fd-smoke", "fd-smoke-retire"):
         child = ["timeout", "--signal=TERM", "--kill-after=5s", "240s", *child]
     return subprocess.call(["bash", str(REPO / "scripts/homelab-operation.sh"), "run", "lab-" + args.action,
                             intent, *child], stdin=subprocess.DEVNULL)
