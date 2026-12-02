@@ -13,6 +13,12 @@
 * When a blocking context gap prevents a correct decision, stop and ask the user for the missing information or an explicit safe way to limit the task. Wait for their answer before making an ambiguous high-impact decision or starting dependent work. When non-blocking, continue useful work and surface material unresolved questions at the appropriate point.
 * When user-supplied information resolves a context gap, automatically assess whether existing docs need a validated, reusable update as part of an authorized editing task. Do not promote provisional assumptions into canonical truth or create new `*.docs.md` files automatically.
 
+### Resuming homelab implementation
+
+* When the user asks to implement or continue the homelab, work on `nixos-project-setup`. After docs routing, read [the plan](PLAN.homelab.md) and [the current checkpoint](PROGRESS.homelab.md).
+* Run `git status --short --branch`, inspect staged, unstaged and untracked work, and run `bash scripts/homelab-operation.sh status` on the operator workstation. Reconcile any active or interrupted operation with the actual lab before issuing another mutation. The plan's **Operator commands** section explains the recovery procedure.
+* Update the checkpoint when beginning a step, after a meaningful verification or failure, and before handing off. Commit it with each coherent change. Record the tested revision, observed result and evidence location. Keep private material and raw logs in operator state. Mark a milestone passed only when its stated pass condition has been observed.
+
 ### Shared Skills
 
 * Edit shared skills under `.agents/skills/`; `.claude/skills/` contains generated copies.
