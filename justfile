@@ -28,3 +28,11 @@ lab-status *args:
 # Prove descriptor-only startup with a tiny disposable image and paused domain.
 lab-fd-smoke *args:
     @bash scripts/homelab-lab.sh fd-smoke "$@"
+
+# Receive an exact public Git commit in the installed builder's own filesystem.
+builder-release target revision:
+    @bash scripts/homelab-builder.sh release "$@"
+
+# Transfer automatically, then prove the exact local sandboxed nested KVM check.
+test-infra revision from="":
+    @bash scripts/homelab-builder.sh test-infra "$@"

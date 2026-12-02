@@ -136,6 +136,25 @@ Use synthetic data and a deterministic result so the same observation works afte
 
 Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. Build and deployment recipes dispatch to the builder. Individual scripts must also be callable noninteractively, return meaningful exit status, and accept their inputs explicitly. GitLab can later invoke the same scripts for scheduling, approvals and artifact handling.
 
+The current OS-only builder entrypoints are `just builder-release lab REV` and
+`just test-infra REV`. Both use the enrolled operator credential and existing
+permanent builder host pin; the receiver and check run as the ordinary `build`
+account. `test-infra` transfers the public full Git commit automatically into
+`/var/lib/homelab/releases/REV/repository`, verifies its lockfile and enrollment,
+and runs the exact nested KVM check through the local Nix daemon. It prepares all
+direct input outputs and source paths from that exact test derivation with normal
+substitutes, including its stdenv, before disabling substitutions for the actual
+test. The test output is excluded from preparation. An intact same-revision local
+proof may be reused and is labelled as reuse; an existing output without that
+proof uses `--rebuild`. Fresh evidence
+includes the driver namespaces, QMP accelerator, guest assertion/boot ID and
+current-run default `-L` logs, under `runs/RUN_ID` on the builder and the workstation
+operation record. Preparation records the exact derivation JSON and retains its
+input outputs through GC roots; it rechecks available memory and disk before the
+test.
+`FROM` upgrade tests and application release qualification remain unimplemented.
+These entrypoints do not provision or deploy the application guest.
+
 The [workstation operation journal](scripts/homelab-operation.sh) is available before the recipes. Run `bash scripts/homelab-operation.sh status` to read the latest record. The journal lives in `nixos-homelab/operations/` under the operator's state directory. Each run keeps its own `RUN_ID/record.json`. All checkouts on this workstation use the same journal when run under the same operator account and state directory. An `unrecorded` result describes this directory alone. Check existing domains, disks and services before acting on a lab with missing records.
 
 When implementing a command that changes persistent lab state, have its workstation entry point call `bash scripts/homelab-operation.sh run OPERATION INTENT COMMAND [ARG ...]` before the first change. Include the target and relevant release, disk or snapshot identity in the nonsecret intent. A composed command acquires the journal once around its stages, or invokes separately journaled stages in sequence. Pass the supplied `HOMELAB_OPERATION_ID` through to builder reports. After its live checks pass, the command writes the observed identities and evidence location to `$HOMELAB_OBSERVATION_FILE` and exits successfully. Its normal stdout remains available for values such as a backup snapshot ID. A verified operation covers the checks it actually performed. Full release acceptance still requires the live smoke and browser checks.
