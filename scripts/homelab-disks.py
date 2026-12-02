@@ -1,6 +1,7 @@
 """Create or validate the operator's lab disks, independently or inside lab-up's journal."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -11,11 +12,12 @@ import uuid
 
 from homelab_disk_state import (
     IDENTITY_KEYS, REPO, canonical, identity, journal_ready, operation_context, private, read_json,
-    read_lock, require, same_identity, state_directory, sync_directory, write_json,
+    read_lock, require, state_directory, sync_directory, write_json,
 )
 from homelab_disk_storage import (
-    GIB, available_bytes, command, inspect_image, mounted, select_proof,
+    GIB, command, inspect_image, mounted, select_proof,
 )
+from homelab_disk_paths import ImageSite, directory_paths
 
 
 ROLE_PREFIX = {"builder": "hbr-", "app": "hap-", "backup": "hbk-"}
@@ -35,6 +37,20 @@ current filesystem UUID. It lives at nixos-homelab/disks/inventory.json beneath
 XDG_STATE_HOME (default ~/.local/state). Reports live under the operation run.
 No alternate filesystem, permission repair, file adoption or disk resizing is
 implicit. Existing sizing and resource identities must match the inventory.
+Only the exact attested filesystem root may be shared. Its ancestors remain
+trusted; every image-directory descendant is private and pinned by identity.
+On first allocation the complete descendant chain must be absent; unexpected
+existing directories are preserved and refused. Mount IDs are session-local;
+the inventory pins the filesystem UUID and root/directory/file identities.
+Shared-root renames can interrupt allocation. They cannot redirect writes to
+replacement files; ambiguous objects are retained for reconciliation. Fresh
+mkdir success plus private ownership, emptiness and mount checks attests a
+directory at first open, not its historical provenance before that capture.
+
+Inventory paths are descriptive, not authorization for later path-based VM
+attachment. Step 1.5 must pass the checked image FD to libvirt using fdgroup,
+associate and start on the same connection, and repeat that on every cold start.
+This command implements no guest attachment.
 
 Initial logical sizes: builder 80 GiB, app 32 GiB, separate backup 32 GiB.
 The app dataset starts empty; the full 32 GiB app capacity is a conservative
@@ -67,16 +83,6 @@ def checkout():
     require(not command(*git, "status", "--porcelain", "--untracked-files=normal").strip(),
             "Commit the allocator candidate before operating on persistent lab disks")
     return command(*git, "rev-parse", "HEAD").strip()
-
-
-def directory_paths(image_dir, target):
-    require(image_dir != target and image_dir.is_relative_to(target), "Image directory is outside its mount")
-    paths = []
-    directory = image_dir
-    while directory != target:
-        paths.append(directory)
-        directory = directory.parent
-    return list(reversed(paths))
 
 
 def load_inventory(state):
@@ -118,11 +124,13 @@ def configuration(args, inventory):
 
 
 def validate_inventory(inventory, image_dir, mount, policy):
-    require(inventory.get("schema_version") == 1 and inventory.get("target") == "lab"
+    require(inventory.get("schema_version") == 2 and inventory.get("target") == "lab"
             and inventory.get("operator") == {"uid": os.geteuid(), "gid": os.getegid()}
             and inventory.get("image_dir") == str(image_dir) and inventory.get("mount") == mount
             and inventory.get("policy") == policy,
             "Inventory does not match this operator, image directory, mount or sizing")
+    require(isinstance(inventory.get("mount_anchor"), dict)
+            and set(inventory["mount_anchor"]) == set(IDENTITY_KEYS), "Invalid mount root identity")
     disks = inventory["disks"]
     require(len(disks) == 3 and {disk["role"] for disk in disks} == set(ROLE_PREFIX),
             "Inventory must contain exactly builder, app and backup allocations")
@@ -143,16 +151,19 @@ def validate_inventory(inventory, image_dir, mount, policy):
     expected = [str(path) for path in directory_paths(image_dir, Path(mount["target"]))]
     require([entry["path"] for entry in inventory["directories"]] == expected,
             "Inventory directory paths do not match the selected site")
+    missing = False
+    for entry in inventory["directories"]:
+        recorded = entry["identity"]
+        require(recorded is None or (not missing and isinstance(recorded, dict)
+                and set(recorded) == set(IDENTITY_KEYS)), "Invalid directory identity or creation order")
+        missing = missing or recorded is None
+    require(not missing or all(disk["phase"] == "planned" for disk in disks),
+            "An image cannot be recorded beneath incomplete directories")
 
 
-def new_inventory(image_dir, mount, policy, proof, operation_id, revision):
-    if image_dir.exists():
-        private(image_dir, directory=True)
-        require(not any(image_dir.iterdir()),
-                "Image directory is nonempty without an inventory; no files will be adopted")
-    directories = []
-    for path in directory_paths(image_dir, Path(mount["target"])):
-        directories.append(dict(path=str(path), identity=private(path, directory=True) if path.exists() else None))
+def new_inventory(site, policy, proof, operation_id, revision):
+    image_dir = site.image_dir
+    directories = site.new_directories()
     disks = []
     for role, prefix in ROLE_PREFIX.items():
         allocation = uuid.uuid4()
@@ -160,49 +171,36 @@ def new_inventory(image_dir, mount, policy, proof, operation_id, revision):
                           path=str(image_dir / f"{role}-{allocation}.qcow2"),
                           logical_bytes=policy[f"{role}_bytes"], phase="planned", file_identity=None,
                           intent_operation=operation_id, creation_operation=None))
-    return dict(schema_version=1, target="lab", created_at=now(), revision=revision,
-                operator=dict(uid=os.geteuid(), gid=os.getegid()), image_dir=str(image_dir), mount=mount,
+    return dict(schema_version=2, target="lab", created_at=now(), revision=revision,
+                operator=dict(uid=os.geteuid(), gid=os.getegid()), image_dir=str(image_dir), mount=site.mount,
+                mount_anchor=site.anchor_identity,
                 doctor_proof=proof, policy=policy, directories=directories, disks=disks,
                 sizing_basis=dict(initial_app_data_bytes=0,
                                   reason="New standalone app image; no existing guest data is adopted. "
                                          "Default backup allowance equals the complete 32 GiB app capacity. "
                                          "Release/replacement/margin are conservative allowances, not measured usage.",
-                                  available_bytes_before=available_bytes(image_dir)))
+                                  available_bytes_before=site.available_bytes()))
 
 
-def recheck_site(inventory):
-    image_dir = Path(inventory["image_dir"])
-    require(mounted(image_dir, Path(inventory["mount"]["target"])) == inventory["mount"],
-            "Mounted volume identity/options changed; no further allocation allowed")
-    for entry in inventory["directories"]:
-        path = Path(entry["path"])
-        if entry["identity"] is None:
-            require(not path.exists() and not path.is_symlink(),
-                    f"Unrecorded directory appeared at {path}; preserve and reconcile")
-        else:
-            same_identity(path, entry["identity"], directory=True)
-
-
-def observe_disks(inventory):
+def observe_disks(inventory, site):
     observations = {}
     for disk in inventory["disks"]:
         if disk["phase"] == "planned":
-            path = Path(disk["path"])
-            require(not path.exists() and not path.is_symlink(),
-                    f"Unrecorded image appeared at {path}; preserve and reconcile")
+            site.require_absent_image(disk)
         else:
-            observations[disk["role"]] = inspect_image(disk, fresh=disk["phase"] == "initializing")
+            with site.image(disk) as descriptor:
+                observations[disk["role"]] = inspect_image(disk, descriptor, fresh=disk["phase"] == "initializing")
     return observations
 
 
-def capacity(inventory, observations):
+def capacity(inventory, observations, site):
     logical = sum(disk["logical_bytes"] for disk in inventory["disks"])
     allocated = sum(item["allocated_bytes"] for item in observations.values())
     growth = sum(max(0, disk["logical_bytes"] - observations.get(disk["role"], {}).get("allocated_bytes", 0))
                  for disk in inventory["disks"])
     policy = inventory["policy"]
     required = growth + policy["second_release_bytes"] + policy["app_replacement_bytes"] + policy["margin_bytes"]
-    available = available_bytes(Path(inventory["image_dir"]))
+    available = site.available_bytes()
     return dict(available_bytes=available, disk_allocated_bytes=allocated, disk_logical_bytes=logical,
                 remaining_logical_growth_bytes=growth, second_release_bytes=policy["second_release_bytes"],
                 app_replacement_bytes=policy["app_replacement_bytes"], margin_bytes=policy["margin_bytes"],
@@ -216,45 +214,24 @@ def require_capacity(budget):
             f"{budget['required_available_bytes']} are needed for remaining growth and allowances")
 
 
-def create_directories(inventory, save):
-    for entry in inventory["directories"]:
-        if entry["identity"] is not None:
-            continue
-        recheck_site(inventory)
-        path = Path(entry["path"])
-        path.mkdir(mode=0o700)
-        sync_directory(path.parent)
-        entry["identity"] = private(path, directory=True)
-        save()
-
-
-def create_image(disk, inventory, save):
+def create_image(disk, inventory, site, save):
     """Initialize only the file descriptor exclusively created in this invocation."""
-    recheck_site(inventory)
-    directory = Path(inventory["image_dir"])
-    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    descriptor = None
-    try:
-        require(identity(os.fstat(parent)) == inventory["directories"][-1]["identity"],
-                "Image directory changed while opening it")
-        descriptor = os.open(Path(disk["path"]).name,
-                             os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                             0o600, dir_fd=parent)
+    with site.new_image(disk) as descriptor:
+        # Capture the created inode, never a pathname that another user can replace.
+        disk["file_identity"] = identity(os.fstat(descriptor))
         os.fsync(descriptor)
-        os.fsync(parent)
-        disk["file_identity"] = private(Path(disk["path"]))
-        require(identity(os.fstat(descriptor)) == disk["file_identity"], "New image identity changed")
+        os.fsync(site.descriptors[-1])
         disk["creation_operation"] = inventory["last_operation"]
         disk["phase"] = "initializing"
         save()  # Persist ownership before QEMU can write the qcow2 header.
-        recheck_site(inventory)
+        site.check_image(disk, descriptor)
         command("qemu-img", "create", "-f", "qcow2", "-o", "preallocation=off,lazy_refcounts=off",
                 f"/proc/self/fd/{descriptor}", str(disk["logical_bytes"]), descriptors=(descriptor,))
         os.fsync(descriptor)
-    finally:
-        if descriptor is not None:
-            os.close(descriptor)
-        os.close(parent)
+        site.check_image(disk, descriptor)
+        observed = inspect_image(disk, descriptor, fresh=True)
+        site.check_image(disk, descriptor)
+        return observed
 
 
 def ensure_disks(args, state):
@@ -266,52 +243,60 @@ def ensure_disks(args, state):
                   inventory=str(state / "disks/inventory.json"), started_at=now())
     write_json(report_path, report)
     try:
-        inventory, image_dir, mount, policy, proof = inspect_configuration(args, state)
-        if inventory is None:
-            inventory = new_inventory(image_dir, mount, policy, proof, operation_id, revision)
-            validate_inventory(inventory, image_dir, mount, policy)
-        recheck_site(inventory)
-        observations = observe_disks(inventory)
-        report["capacity_before"] = capacity(inventory, observations)
-        require_capacity(report["capacity_before"])
-        directory = state / "disks"
-        if not directory.exists():
-            directory.mkdir(mode=0o700)
-            sync_directory(state)
-        private(directory, directory=True)
+        with inspect_configuration(args, state) as (inventory, site, policy, proof):
+            if inventory is None:
+                inventory = new_inventory(site, policy, proof, operation_id, revision)
+                validate_inventory(inventory, site.image_dir, site.mount, policy)
+                site.bind(inventory)
+            observations = observe_disks(inventory, site)
+            report["capacity_before"] = capacity(inventory, observations, site)
+            require_capacity(report["capacity_before"])
+            directory = state / "disks"
+            if not directory.exists():
+                directory.mkdir(mode=0o700)
+                sync_directory(state)
+            private(directory, directory=True)
 
-        def save():
-            inventory["updated_at"] = now()
-            inventory["last_operation"] = operation_id
-            write_json(directory / "inventory.json", inventory)
+            def save():
+                inventory["updated_at"] = now()
+                inventory["last_operation"] = operation_id
+                write_json(directory / "inventory.json", inventory)
 
-        save()  # All UUIDs, paths, sizing and directory/file intents precede creation.
-        create_directories(inventory, save)
-        for disk in inventory["disks"]:
-            recheck_site(inventory)
-            require_capacity(capacity(inventory, observations))
-            if disk["phase"] == "planned":
-                create_image(disk, inventory, save)
-            observed = inspect_image(disk, fresh=disk["phase"] == "initializing")
-            observations[disk["role"]] = observed
-            disk["observation"] = observed
-            disk["phase"] = "ready"
-            save()
-        recheck_site(inventory)
-        report.update(capacity_after=capacity(inventory, observations), disks=inventory["disks"],
-                      doctor_proof=proof, mount=mount)
-        require_capacity(report["capacity_after"])
-        report.update(status="verified", completed_at=now())
-        write_json(report_path, report)
-        # This is this stage's observation. A composed caller records its final result afterwards.
-        descriptor = os.open(observation, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
-        with os.fdopen(descriptor, "w") as stream:
-            stream.write(f"Lab disk inventory verified; revision {revision}; "
-                         f"inventory {directory / 'inventory.json'}; evidence {report_path}.\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        print(json.dumps(dict(status="verified", inventory=report["inventory"], evidence=str(report_path),
-                              capacity=report["capacity_after"]), indent=2))
+            save()  # All UUIDs, paths, sizing and directory/file intents precede creation.
+            site.create_directories(save)
+            for disk in inventory["disks"]:
+                site.recheck()
+                require_capacity(capacity(inventory, observations, site))
+                if disk["phase"] == "planned":
+                    observed = create_image(disk, inventory, site, save)
+                else:
+                    with site.image(disk) as descriptor:
+                        observed = inspect_image(disk, descriptor, fresh=disk["phase"] == "initializing")
+                observations[disk["role"]] = observed
+                disk["observation"] = observed
+                disk["phase"] = "ready"
+                save()
+            # Reopen every recorded name through the pinned chain before success.
+            for disk in inventory["disks"]:
+                with site.image(disk):
+                    pass
+            report.update(capacity_after=capacity(inventory, observations, site), disks=inventory["disks"],
+                          doctor_proof=proof, mount=site.mount, mount_anchor=site.anchor_identity,
+                          session_mount_id=site.mount_id)
+            require_capacity(report["capacity_after"])
+            site.recheck()
+            report.update(status="verified", completed_at=now())
+            write_json(report_path, report)
+            # This stage's observation; a composed caller records its final result afterwards.
+            descriptor = os.open(observation, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW)
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(f"Lab disk inventory verified; revision {revision}; "
+                             f"inventory {directory / 'inventory.json'}; evidence {report_path}.\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            site.recheck()
+            print(json.dumps(dict(status="verified", inventory=report["inventory"], evidence=str(report_path),
+                                  capacity=report["capacity_after"]), indent=2))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
         report.update(status="needs-reconciliation", error=str(error), stopped_at=now())
         write_json(report_path, report)
@@ -319,6 +304,7 @@ def ensure_disks(args, state):
         raise
 
 
+@contextmanager
 def inspect_configuration(args, state):
     inventory = load_inventory(state)
     image_dir, target, policy = configuration(args, inventory)
@@ -327,21 +313,26 @@ def inspect_configuration(args, state):
         validate_inventory(inventory, image_dir, mount, policy)
     proof = select_proof(state, image_dir, mount, args.doctor_run,
                          inventory["doctor_proof"] if inventory else None)
-    return inventory, image_dir, mount, policy, proof
+    with ImageSite(image_dir, mount) as site:
+        if inventory:
+            site.bind(inventory)
+        else:
+            site.new_directories()
+        yield inventory, site, policy, proof
 
 
 def validate_disks(args, state):
-    inventory, _, _, _, proof = inspect_configuration(args, state)
-    require(inventory is not None, "No lab disk inventory exists")
-    recheck_site(inventory)
-    observations = observe_disks(inventory)
-    budget = capacity(inventory, observations)
-    complete = all(disk["phase"] == "ready" for disk in inventory["disks"])
-    print(json.dumps(dict(status="verified" if complete and budget["sufficient"] else "incomplete",
-                          inventory=str(state / "disks/inventory.json"), doctor_proof=proof,
-                          disks=inventory["disks"], current_observations=observations, capacity=budget), indent=2))
-    require(complete, "Allocation is incomplete; inspect the inventory and reconcile the prior operation before ensure")
-    require_capacity(budget)
+    with inspect_configuration(args, state) as (inventory, site, _, proof):
+        require(inventory is not None, "No lab disk inventory exists")
+        observations = observe_disks(inventory, site)
+        budget = capacity(inventory, observations, site)
+        complete = all(disk["phase"] == "ready" for disk in inventory["disks"])
+        site.recheck()
+        print(json.dumps(dict(status="verified" if complete and budget["sufficient"] else "incomplete",
+                              inventory=str(state / "disks/inventory.json"), doctor_proof=proof,
+                              disks=inventory["disks"], current_observations=observations, capacity=budget), indent=2))
+        require(complete, "Allocation is incomplete; inspect the inventory and reconcile the prior operation before ensure")
+        require_capacity(budget)
 
 
 def main():
@@ -371,9 +362,10 @@ def main():
                 validate_disks(args, state)
                 return 0
             journal_ready(state)
-            inventory, image_dir, mount, _, proof = inspect_configuration(args, state)
-            revision = checkout()
-            identities = ",".join(disk["allocation_id"] for disk in inventory["disks"]) if inventory else "new UUIDs before creation"
+            with inspect_configuration(args, state) as (inventory, site, _, proof):
+                revision = checkout()
+                image_dir, mount = site.image_dir, site.mount
+                identities = ",".join(disk["allocation_id"] for disk in inventory["disks"]) if inventory else "new UUIDs before creation"
         intent = (f"Ensure lab disks at {image_dir}; filesystem {mount['uuid']}; "
                   f"doctor {proof['operation_id']}; revision {revision}; allocations {identities}; "
                   f"inventory {state / 'disks/inventory.json'}")

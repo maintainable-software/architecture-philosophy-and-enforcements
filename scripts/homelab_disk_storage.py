@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from homelab_disk_state import (
     RUN_ID, canonical, identity, outside_checkout, private, read_bytes, read_json,
-    require, safe_ancestors, same_identity,
+    require, safe_ancestors,
 )
 
 
@@ -37,36 +37,27 @@ def command(*args, descriptors=()):
 
 def mounted(image_dir, target):
     canonical(image_dir)
-    safe_ancestors(image_dir)
     outside_checkout(image_dir)
     canonical(target)
+    # The exact real mounted root can be shared. Its ancestors remain trusted;
+    # descendants are checked through ImageSite's pinned, no-follow descriptors.
+    safe_ancestors(target)
     require(target != Path("/") and image_dir != target and image_dir.is_relative_to(target),
             "Image directory must be below the explicitly selected non-root mount")
-    parent = image_dir
-    while not parent.exists():
-        parent = parent.parent
     result = json.loads(command(
-        "findmnt", "--json", "--target", parent,
+        "findmnt", "--json", "--target", target,
         "--output", "TARGET,SOURCE,FSTYPE,MAJ:MIN,FSROOT,OPTIONS,UUID",
     ))["filesystems"]
     require(len(result) == 1, "Expected one mounted filesystem for the image directory")
     mount = result[0]
-    require(mount["target"] == str(target) and mount.get("uuid")
+    require(mount["target"] == str(target) and mount.get("uuid") and mount.get("fsroot") == "/"
             and os.stat(target).st_dev != os.stat("/").st_dev,
-            "Selected mount is missing, lacks a filesystem UUID, or uses the OS root filesystem")
-    require("rw" in mount["options"].split(",") and not os.statvfs(parent).f_flag & os.ST_RDONLY,
+            "Selected mount is missing, is not a filesystem root, lacks a UUID, or uses the OS root filesystem")
+    require("rw" in mount["options"].split(",") and not os.statvfs(target).f_flag & os.ST_RDONLY,
             "Selected image volume is read-only")
-    require(os.access(parent, os.W_OK | os.X_OK, effective_ids=True),
+    require(os.access(target, os.W_OK | os.X_OK, effective_ids=True),
             "Operator cannot write/traverse the selected image volume")
     return mount
-
-
-def available_bytes(image_dir):
-    parent = image_dir
-    while not parent.exists():
-        parent = parent.parent
-    space = os.statvfs(parent)
-    return space.f_bavail * space.f_frsize
 
 
 def doctor_proof(state, run_id, image_dir, mount):
@@ -173,43 +164,39 @@ def standalone_header(descriptor, logical_bytes):
             "backing chains and external data files are forbidden")
 
 
-def inspect_image(disk, fresh=False):
-    path = Path(disk["path"])
-    same_identity(path, disk["file_identity"])
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        before = os.fstat(descriptor)
-        require(identity(before) == disk["file_identity"] and before.st_nlink == 1,
-                f"Image identity changed while opening {path}")
-        standalone_header(descriptor, disk["logical_bytes"])
-        name = f"/proc/self/fd/{descriptor}"
-        info = json.loads(command("qemu-img", "info", "-f", "qcow2", "--output=json", name,
-                                  descriptors=(descriptor,)))
-        require(info["format"] == "qcow2" and info["virtual-size"] == disk["logical_bytes"]
-                and not info.get("backing-filename") and not info.get("full-backing-filename"),
-                f"Unexpected image format, capacity or backing file at {path}")
-        checked = json.loads(command("qemu-img", "check", "-f", "qcow2", "--output=json", name,
+def inspect_image(disk, descriptor, fresh=False):
+    """Inspect the caller's held image FD; never reopen an image by pathname."""
+    path = disk["path"]
+    before = os.fstat(descriptor)
+    require(identity(before) == disk["file_identity"] and before.st_nlink == 1,
+            f"Held image identity changed at {path}")
+    standalone_header(descriptor, disk["logical_bytes"])
+    name = f"/proc/self/fd/{descriptor}"
+    info = json.loads(command("qemu-img", "info", "-f", "qcow2", "--output=json", name,
+                              descriptors=(descriptor,)))
+    require(info["format"] == "qcow2" and info["virtual-size"] == disk["logical_bytes"]
+            and not info.get("backing-filename") and not info.get("full-backing-filename"),
+            f"Unexpected image format, capacity or backing file at {path}")
+    checked = json.loads(command("qemu-img", "check", "-f", "qcow2", "--output=json", name,
+                                 descriptors=(descriptor,)))
+    require(not any(checked.get(key, 0) for key in ("check-errors", "corruptions", "leaks")),
+            f"qcow2 consistency check failed at {path}; no repair was attempted")
+    if fresh:
+        extents = json.loads(command("qemu-img", "map", "-f", "qcow2", "--output=json", name,
                                      descriptors=(descriptor,)))
-        require(not any(checked.get(key, 0) for key in ("check-errors", "corruptions", "leaks")),
-                f"qcow2 consistency check failed at {path}; no repair was attempted")
-        if fresh:
-            extents = json.loads(command("qemu-img", "map", "-f", "qcow2", "--output=json", name,
-                                         descriptors=(descriptor,)))
-            position = 0
-            for extent in extents:
-                require(extent["start"] == position and extent.get("zero") is True
-                        and extent.get("data") is False and extent.get("depth") == 0,
-                        f"Incomplete creation contains unexpected guest data at {path}; preserve and reconcile")
-                position += extent["length"]
-            require(position == disk["logical_bytes"] and 0 < before.st_blocks * 512 < position,
-                    "Fresh image did not prove zero guest data and sparse physical allocation")
-        after = os.fstat(descriptor)
-        require((before.st_size, before.st_mtime_ns, before.st_blocks) ==
-                (after.st_size, after.st_mtime_ns, after.st_blocks),
-                f"Image changed during offline inspection: {path}")
-        same_identity(path, disk["file_identity"])
-        return dict(allocated_bytes=after.st_blocks * 512, file_bytes=after.st_size,
-                    qemu_actual_bytes=info["actual-size"], logical_bytes=info["virtual-size"],
-                    consistency="passed", creation_zero_check="passed" if fresh else "not-required-for-reuse")
-    finally:
-        os.close(descriptor)
+        position = 0
+        for extent in extents:
+            require(extent["start"] == position and extent.get("zero") is True
+                    and extent.get("data") is False and extent.get("depth") == 0,
+                    f"Incomplete creation contains unexpected guest data at {path}; preserve and reconcile")
+            position += extent["length"]
+        require(position == disk["logical_bytes"] and 0 < before.st_blocks * 512 < position,
+                "Fresh image did not prove zero guest data and sparse physical allocation")
+    after = os.fstat(descriptor)
+    require(identity(after) == disk["file_identity"] and after.st_nlink == 1
+            and (before.st_size, before.st_mtime_ns, before.st_blocks) ==
+            (after.st_size, after.st_mtime_ns, after.st_blocks),
+            f"Image changed during offline inspection: {path}")
+    return dict(allocated_bytes=after.st_blocks * 512, file_bytes=after.st_size,
+                qemu_actual_bytes=info["actual-size"], logical_bytes=info["virtual-size"],
+                consistency="passed", creation_zero_check="passed" if fresh else "not-required-for-reuse")
