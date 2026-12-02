@@ -34,12 +34,14 @@
           pkgs.bashInteractive
           pkgs.coreutils
           pkgs.git
+          pkgs.iproute2
           pkgs.jq
           pkgs.just
           pkgs.libvirt
           pkgs.nix
           (pkgs.nixos-rebuild-ng.override { withShellFiles = false; })
           pkgs.openssh
+          pkgs.python3
           pkgs.qemu_kvm
           pkgs.util-linux
           nixos-anywhere.packages.${system}.default
