@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import homelab_builder_release as release
-from homelab_nested import execution_proof, input_installables, one_marker
+from homelab_nested import execution_proof, input_installables, one_marker, outside_id
 
 
 class PublicBundleTests(unittest.TestCase):
@@ -171,11 +171,13 @@ class NestedInputTests(unittest.TestCase):
 
 
 class NestedEvidenceTests(unittest.TestCase):
+    WORKERS = dict(group="nixbld", gid=30000, users={"nixbld1": 30001, "nixbld2": 30002})
+
     def test_uid_mapping_distinguishes_the_worker_when_both_namespace_local_uids_are_1000(self):
         host, markers = self.fixture()
         with tempfile.TemporaryDirectory() as temporary:
             log = self.log(Path(temporary), markers)
-            proof = execution_proof(log, host)
+            proof = execution_proof(log, host, self.WORKERS)
         self.assertEqual(proof["guest"]["assertion"], "nested-guest-reached")
 
     def test_tcg_unchanged_namespace_and_missing_guest_assertion_each_fail(self):
@@ -190,7 +192,28 @@ class NestedEvidenceTests(unittest.TestCase):
             with self.subTest(error=error), tempfile.TemporaryDirectory() as temporary:
                 log = self.log(Path(temporary), markers)
                 with self.assertRaisesRegex(RuntimeError, error):
-                    execution_proof(log, host)
+                    execution_proof(log, host, self.WORKERS)
+
+    def test_uid_gid_and_device_access_each_bind_the_real_worker(self):
+        host, original = self.fixture()
+        for field, value, message in (
+            ("uid_map", "1000 1000 1\n", "separate unprivileged"),
+            ("uid_map", "1000 40000 1\n", "separate unprivileged"),
+            ("gid_map", "100 999 1\n", "separate unprivileged"),
+            ("kvm_opened_read_write", False, "open /dev/kvm"),
+        ):
+            markers = deepcopy(original)
+            markers["HOMELAB_SANDBOX"][field] = value
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as temporary:
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execution_proof(self.log(Path(temporary), markers), host, self.WORKERS)
+
+    def test_identity_mapping_handles_ranges_and_rejects_missing_or_ambiguous_mappings(self):
+        self.assertEqual(outside_id(1001, "1000 30001 32\n"), 30002)
+        self.assertEqual(outside_id(30002, "0 0 4294967295\n"), 30002)
+        for mapping in ("2000 30001 32\n", "1000 30001 32\n1001 40000 1\n"):
+            with self.assertRaisesRegex(RuntimeError, "unique host mapping"):
+                outside_id(1001, mapping)
 
     def test_whole_default_logger_lines_are_accepted_with_or_without_the_nix_prefix(self):
         for line in ('vm-test-run> HOMELAB_MARKER {"observed": true}', 'HOMELAB_MARKER {"observed": true}'):
@@ -208,9 +231,10 @@ class NestedEvidenceTests(unittest.TestCase):
 
     @staticmethod
     def fixture():
-        host = dict(uid=1000, namespaces={name: name + ":[1]" for name in release.NAMESPACES})
+        host = dict(uid=1000, gid=999, namespaces={name: name + ":[1]" for name in release.NAMESPACES})
         return host, {
-            "HOMELAB_SANDBOX": dict(uid=1000, uid_map="1000 30001 1\n",
+            "HOMELAB_SANDBOX": dict(uid=1000, gid=100, uid_map="1000 30001 1\n", gid_map="100 30000 1\n",
+                                     kvm_opened_read_write=True,
                                      namespaces={name: name + ":[2]" for name in release.NAMESPACES}),
             "HOMELAB_QMP_ACCELERATOR": {"return": {"enabled": "kvm"}},
             "HOMELAB_NESTED_ASSERTION": dict(assertion="nested-guest-reached", architecture="x86_64",
@@ -223,6 +247,30 @@ class NestedEvidenceTests(unittest.TestCase):
         path.write_text("\n".join("homelab-nested-kvm> " + name + " " + json.dumps(value)
                                   for name, value in markers.items()))
         return path
+
+
+class BuilderRootTests(unittest.TestCase):
+    def test_path_only_lsblk_output_explicitly_requests_tree_for_parent_disk_proof(self):
+        mount = dict(target="/", source="/dev/vda2", fstype="ext4", uuid="root-uuid")
+        partition = dict(type="part", path="/dev/vda2", partlabel="homelab-builder-root", uuid="root-uuid")
+        disk = dict(type="disk", path="/dev/vda", serial="enrolled-root", size=8192, children=[partition])
+
+        def command(*args):
+            if args[0] == "findmnt":
+                return json.dumps(dict(filesystems=[mount]))
+            # PATH alone does not imply the lsblk tree. This models its actual
+            # flat result until the caller explicitly requests parentage.
+            devices = [disk] if "--tree" in args else [{key: value for key, value in disk.items()
+                                                       if key != "children"}, partition]
+            return json.dumps(dict(blockdevices=devices))
+
+        with patch.object(release, "command", side_effect=command):
+            observed_mount, observed_disk = release.builder_root(dict(root_serial="enrolled-root", root_bytes=8192))
+            self.assertEqual(observed_mount, [mount])
+            self.assertEqual(observed_disk["serial"], "enrolled-root")
+            disk["children"][0]["uuid"] = "foreign-uuid"
+            with self.assertRaisesRegex(RuntimeError, "does not use its enrolled disk"):
+                release.builder_root(dict(root_serial="enrolled-root", root_bytes=8192))
 
 
 if __name__ == "__main__":

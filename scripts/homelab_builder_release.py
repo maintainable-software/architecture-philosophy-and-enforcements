@@ -73,6 +73,24 @@ def namespaces():
     return {name: os.readlink("/proc/self/ns/" + name) for name in NAMESPACES}
 
 
+def builder_root(expected):
+    mount = json.loads(command("findmnt", "--json", "--mountpoint", "/", "--output",
+                              "TARGET,SOURCE,FSTYPE,UUID"))["filesystems"]
+    require(len(mount) == 1 and mount[0]["fstype"] == "ext4" and mount[0].get("uuid"),
+            "Builder root is not its installed native filesystem")
+    devices = json.loads(command("lsblk", "--json", "--tree", "--bytes", "--paths", "--output",
+                                "PATH,TYPE,SERIAL,SIZE,PARTLABEL,UUID"))["blockdevices"]
+    roots = [device for device in devices if device.get("type") == "disk"
+             and device.get("serial") == expected["root_serial"]]
+    require(len(roots) == 1 and roots[0].get("size") == expected["root_bytes"], "Builder root disk changed")
+    partitions = [part for part in roots[0].get("children", [])
+                  if part.get("partlabel") == "homelab-builder-root"]
+    require(len(partitions) == 1 and partitions[0].get("uuid") == mount[0]["uuid"]
+            and Path(partitions[0]["path"]).resolve() == Path(mount[0]["source"]).resolve(),
+            "Builder root mount does not use its enrolled disk")
+    return mount, roots[0]
+
+
 def builder_identity(expected):
     """Only public installed-OS/sysfs facts; never open a key or a block device."""
     request_identity(expected)
@@ -87,20 +105,7 @@ def builder_identity(expected):
             and release.get("enrollment_id") == expected["enrollment_id"], "Wrong installed builder identity")
     require(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().strip() == expected["host_key"],
             "Installed public host identity differs from enrollment")
-    mount = json.loads(command("findmnt", "--json", "--mountpoint", "/", "--output",
-                              "TARGET,SOURCE,FSTYPE,UUID"))["filesystems"]
-    require(len(mount) == 1 and mount[0]["fstype"] == "ext4" and mount[0].get("uuid"),
-            "Builder root is not its installed native filesystem")
-    devices = json.loads(command("lsblk", "--json", "--bytes", "--paths", "--output",
-                                "PATH,TYPE,SERIAL,SIZE,PARTLABEL,UUID"))["blockdevices"]
-    roots = [device for device in devices if device.get("type") == "disk"
-             and device.get("serial") == expected["root_serial"]]
-    require(len(roots) == 1 and roots[0].get("size") == expected["root_bytes"], "Builder root disk changed")
-    partitions = [part for part in roots[0].get("children", [])
-                  if part.get("partlabel") == "homelab-builder-root"]
-    require(len(partitions) == 1 and partitions[0].get("uuid") == mount[0]["uuid"]
-            and Path(partitions[0]["path"]).resolve() == Path(mount[0]["source"]).resolve(),
-            "Builder root mount does not use its enrolled disk")
+    mount, root = builder_root(expected)
     require(RELEASES.is_dir() and RELEASES.resolve() == RELEASES
             and RELEASES.stat().st_uid == os.geteuid()
             and not RELEASES.stat().st_mode & 0o022, "Unsafe builder release directory")
@@ -111,7 +116,7 @@ def builder_identity(expected):
     return dict(uid=os.geteuid(), gid=os.getgid(), user=account.pw_name, groups=sorted(groups),
                 boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                 namespaces=namespaces(), installed_release=release,
-                root_disk=dict(serial=roots[0]["serial"], logical_bytes=roots[0]["size"],
+                root_disk=dict(serial=root["serial"], logical_bytes=root["size"],
                                uuid=mount[0]["uuid"], mount=mount[0]),
                 current_system=str(Path("/run/current-system").resolve()))
 

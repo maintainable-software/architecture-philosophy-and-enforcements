@@ -4,6 +4,7 @@ import grp
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
@@ -68,15 +69,18 @@ def nix_policy():
     require(values.get("sandbox") is True and values.get("sandbox-fallback") is False
             and values.get("builders") == "" and values.get("trusted-users") == ["root"]
             and "build" in values.get("allowed-users", [])
-            and values.get("build-users-group") == "nixbld"
             and values.get("max-jobs") == 1 and values.get("cores") == 4,
             "Installed daemon policy must require sandboxing, local builders and an untrusted build account")
     require(values.get("sandbox-paths", {}).get("/dev/kvm") == {"source": "/dev/kvm", "optional": False}
             and {"kvm", "nixos-test"} <= set(values.get("system-features", [])),
             "Installed sandbox lacks KVM/test configuration")
+    # This client is deliberately untrusted and nonroot. Nix's client default
+    # for build-users-group is empty in that context, even when the root daemon
+    # uses nixbld. Bind the execution proof to the installed public accounts.
+    workers = worker_accounts()
     device = Path("/dev/kvm").stat()
     require(stat.S_ISCHR(device.st_mode) and stat.S_IMODE(device.st_mode) == 0o660
-            and device.st_gid == grp.getgrnam("nixbld").gr_gid,
+            and device.st_uid == 0 and device.st_gid == workers["gid"],
             "KVM must be accessible through the Nix workers' primary group")
     store = json.loads(command("nix", "store", "info", "--store", "daemon", "--json"))
     require(store.get("trusted") is False, "Daemon did not confirm an untrusted build client")
@@ -84,8 +88,29 @@ def nix_policy():
     return dict(settings={name: values[name] for name in (
         "sandbox", "sandbox-fallback", "builders", "trusted-users", "allowed-users", "build-users-group",
         "sandbox-paths", "system-features", "max-jobs", "cores")},
-        daemon=store, nix_version=command("nix", "--version"),
+        daemon=store, workers=workers, nix_version=command("nix", "--version"),
         kvm=dict(uid=device.st_uid, gid=device.st_gid, mode=oct(stat.S_IMODE(device.st_mode))))
+
+
+def worker_accounts():
+    group = grp.getgrnam("nixbld")
+    accounts = [pwd.getpwnam(name) for name in group.gr_mem]
+    require(accounts and group.gr_gid != 0
+            and all(account.pw_uid not in (0, os.geteuid()) and account.pw_gid == group.gr_gid
+                    for account in accounts)
+            and len({account.pw_uid for account in accounts}) == len(accounts),
+            "Installed nixbld group does not name distinct unprivileged workers")
+    return dict(group=group.gr_name, gid=group.gr_gid,
+                users={account.pw_name: account.pw_uid for account in accounts})
+
+
+def outside_id(value, mapping):
+    rows = [tuple(map(int, line.split())) for line in mapping.splitlines()]
+    require(rows and all(len(row) == 3 and row[2] > 0 and min(row[:2]) >= 0 for row in rows),
+            "Malformed sandbox identity mapping")
+    matches = [outside + value - inside for inside, outside, count in rows if inside <= value < inside + count]
+    require(len(matches) == 1, "Sandbox identity has no unique host mapping")
+    return matches[0]
 
 
 def resources():
@@ -132,18 +157,20 @@ def one_marker(log, name):
     return json.loads(values[0])
 
 
-def execution_proof(log_path, host):
+def execution_proof(log_path, host, workers):
     log = log_path.read_text(errors="replace")
     sandbox = one_marker(log, "HOMELAB_SANDBOX")
     accelerator = one_marker(log, "HOMELAB_QMP_ACCELERATOR")
     guest = one_marker(log, "HOMELAB_NESTED_ASSERTION")
     # Sandboxed UIDs can be remapped (often to 1000), so comparing namespace-
     # local numeric UIDs would falsely reject a normal build account with UID 1000.
-    mappings = [tuple(map(int, line.split())) for line in sandbox["uid_map"].splitlines()]
-    mapped = [outside + sandbox["uid"] - inside for inside, outside, count in mappings
-              if inside <= sandbox["uid"] < inside + count]
-    require(len(mapped) == 1 and mapped[0] not in (0, host["uid"]),
+    mapped_uid = outside_id(sandbox["uid"], sandbox["uid_map"])
+    mapped_gid = outside_id(sandbox["gid"], sandbox["gid_map"])
+    require(mapped_uid in workers["users"].values() and mapped_uid not in (0, host["uid"])
+            and mapped_gid == workers["gid"] and mapped_gid != host["gid"],
             "Test driver did not run as a separate unprivileged Nix worker")
+    require(sandbox.get("kvm_opened_read_write") is True,
+            "Actual sandbox worker did not open /dev/kvm read-write")
     require(all(sandbox["namespaces"][name] != host["namespaces"][name] for name in NAMESPACES),
             "Test driver did not enter the required Linux sandbox namespaces")
     require(accelerator["return"]["enabled"] == "kvm", "Actual QMP accelerator was not KVM")
@@ -171,7 +198,8 @@ def previous_proof(release, expected, derivation, output, host):
     require(log.parent.parent == release / "runs" and log.name == "nested-build.log"
             and log.resolve() == log and digest(log) == previous["build_log_sha256"],
             "Recorded local test log changed or is unavailable")
-    require(execution_proof(log, previous["builder"]) == previous["proof"], "Recorded test evidence changed")
+    require(execution_proof(log, previous["builder"], previous["nix"]["workers"]) == previous["proof"],
+            "Recorded test evidence changed")
     return previous
 
 
@@ -234,7 +262,7 @@ def run_nested(expected):
         build(arguments, run / "nested-build.log", lock)
         require((run / "result").is_symlink() and (run / "result").resolve() == Path(output),
                 "Actual nested result differs from the evaluated output")
-        proof = execution_proof(run / "nested-build.log", host)
+        proof = execution_proof(run / "nested-build.log", host, policy["workers"])
         after = builder_identity(expected)
         require(after["boot_id"] == host["boot_id"] and after["root_disk"] == host["root_disk"],
                 "Builder rebooted or changed root during the test")

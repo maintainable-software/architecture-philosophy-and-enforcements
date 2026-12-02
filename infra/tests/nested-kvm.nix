@@ -17,11 +17,14 @@
     from pathlib import Path
     from typing import Any, cast
 
+    kvm = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+    os.close(kvm)
     print("HOMELAB_SANDBOX " + json.dumps({
         "uid": os.geteuid(),
         "gid": os.getegid(),
         "uid_map": Path("/proc/self/uid_map").read_text(),
         "gid_map": Path("/proc/self/gid_map").read_text(),
+        "kvm_opened_read_write": True,
         "user_namespace": os.readlink("/proc/self/ns/user"),
         "namespaces": {
             name: os.readlink("/proc/self/ns/" + name)
