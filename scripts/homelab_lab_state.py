@@ -12,6 +12,7 @@ import uuid
 from homelab_disk_state import REPO, private, read_json, require, write_json
 from homelab_disk_storage import command
 from homelab_enrollment_store import native_private_site, private_directory
+from homelab_install import validate_installation
 
 
 CONFIG = REPO / "infra/lab/installers.json"
@@ -98,11 +99,12 @@ def validate_lab(record, config, manifest, inventory, state):
     macs = [record["network"]["mac"]]
     for role, guest in record["guests"].items():
         allocation = disks[role]["allocation_id"]
-        require(guest["allocation_id"] == allocation and guest["mode"] == "installer"
+        require(guest["allocation_id"] == allocation
                 and guest["fdgroup"] == role + "_" + uuid.UUID(allocation).hex
                 and guest["source"] == str(state / "lab" / f"fd-only-{allocation}.qcow2")
                 and guest["nvram"] == str(state / "lab" / f"{role}-{guest['uuid']}.vars.fd"),
                 "Domain disk/mode intent changed; never attach an implicit replacement")
+        validate_installation(guest, role, disks[role], record)
         identities.append(guest["uuid"])
         macs.append(guest["mac"])
     require(len(set(identities)) == 3 and all(str(uuid.UUID(item)) == item for item in identities)

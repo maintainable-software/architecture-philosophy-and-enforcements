@@ -13,7 +13,7 @@ disks *args:
 enroll *args:
     @bash scripts/homelab-enroll.sh "$@"
 
-# Boot and verify both blank-disk installers; builder installation is still pending.
+# Install/resume the builder and verify the blank app; --installers-only bounds the first stage.
 lab-up *args:
     @bash scripts/homelab-lab.sh up "$@"
 

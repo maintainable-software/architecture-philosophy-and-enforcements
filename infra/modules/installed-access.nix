@@ -4,6 +4,8 @@ let
   ageRecipient = homelabEnrollment.age.${homelabRole};
 in
 {
+  # The bounded operator observer projects only public identity and mount facts.
+  environment.systemPackages = [ pkgs.python3 pkgs.age ];
   assertions = [
     {
       assertion = homelabEnrollment.schema_version == 1 && homelabEnrollment.target == "lab"

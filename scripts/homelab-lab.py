@@ -1,4 +1,4 @@
-"""Journaled workstation lifecycle for the two explicitly blank-disk installers."""
+"""Journaled builder bootstrap and owned persistent/blank-installer lifecycle."""
 
 import argparse
 import json
@@ -16,6 +16,9 @@ except ImportError:
     raise SystemExit("Lab lifecycle needs libvirt-python. Re-enter this candidate's nix develop shell.") from None
 
 from homelab_disk_inventory import inspect_configuration, load_inventory
+from homelab_bootstrap import (
+    bootstrap_builder, handoff_installed, require_up_state, resource_observation, start_installed, verify_installed,
+)
 from homelab_disk_state import (
     REPO, journal_ready, operation_context, read_lock, require, state_directory, write_json,
 )
@@ -36,6 +39,7 @@ from homelab_network import ensure_network, lookup_network, verify_workstation_d
 COMMAND_GUIDE = """
 Run inside the pinned nix develop shell (Python now includes libvirt-python):
   just lab-fd-smoke                  tiny disposable descriptor-only proof
+  just lab-up                        install/resume builder; preserve blank app
   just lab-up --installers-only      boot/verify both temporary installers
   just lab-status                    read-only ownership/runtime observation
   just lab-down                      graceful ACPI shutdown, preserving state
@@ -47,11 +51,14 @@ For an explicitly confirmed paused/prelaunch fixture, also provide:
     --paused-prelaunch --confirmed-live-xml /absolute/private/evidence/live.xml \\
     --confirmed-proof /absolute/private/evidence/reconciliation.json
 
-This is the bounded installer increment. Both installers ready means DHCP/DNS,
-console-derived per-boot host trust, strict operator-key SSH and exact blank
-root-disk observations passed. Builder installation and nested KVM remain pending.
-Flagless lab-up refuses before any mutation until full builder bootstrap exists.
-No command here partitions, formats, mounts a guest root or attaches backup.
+Flagless up bootstraps the builder from the exact clean committed revision,
+through console-pinned SSH and the one-time guarded disko executable. Its
+permanent host/age identities pass through private tmpfs after strict SSH checks.
+Successful installation is inspected before graceful shutdown and an inactive
+disk-only definition change; installed SSH uses the enrolled operator account.
+The app remains a blank installer. --installers-only is allowed only before
+either role has an installation intent. No command attaches the backup disk.
+The actual nested KVM test is a separate acceptance step on the installed builder.
 
 The source inventory is infra/lab/installers.json. Private network/domain UUIDs,
 MACs, creation intent, assets, tiny native-filesystem VARS and per-boot installer
@@ -62,8 +69,9 @@ GC roots under lab/gcroots; nix build may need substitutes/build time on first u
 The initial up composes the existing journaled allocator if disks are absent;
 running just disks ensure separately is not a bootstrap prerequisite.
 
-Every cold start checks the exact standalone sparse root for zero guest data,
-then associates its checked O_RDWR descriptor and starts on that SAME libvirt
+Every blank-installer cold start checks the exact standalone sparse root for
+zero guest data. Installed roots receive offline image-integrity checks only
+while inactive. Each start associates its checked O_RDWR descriptor on that SAME libvirt
 connection. XML uses an absent descriptive filename, never the disk path.
 Existing active domains use exact live XML/QMP/SSH observations; offline disk
 inspection is never forced through QEMU locks. Do not run disks ensure/validate
@@ -107,6 +115,11 @@ Inspect that run's report, actual domain/network state and private record. Keep
 the operation open while the outcome is uncertain. After establishing a stable
 state, use homelab-operation.sh reconcile RUN_ID incomplete OBSERVATION, then
 repeat the intended command. A console held by another user is never seized.
+An install-started record is deliberately not retryable: inspect the actual
+remote job and disk outcome before explicit recovery work. No automatic path
+resets it or reruns disko. A verified installation or pending disk-only handoff
+resumes through exact definition checks. Routine installed up verifies the
+current enrolled role/system and persistent marker, not its original generation.
 down never force-stops a paused/hung guest, removes definitions or deletes disks,
 NVRAM, identities or GC roots. It leaves the owned NAT network active for repeat.
 An absent/ambiguous record or foreign same-name resource is retained and refused.
@@ -142,7 +155,9 @@ def observe_domains(conn, record, inventory):
     dac = inventory["doctor_proof"]["qemu_dac"]
     for role, guest in record["guests"].items():
         domain = lookup_domain(conn, record, role, disks[role], dac)
-        observed = dict(uuid=guest["uuid"], defined=domain is not None, active=bool(domain and domain.isActive()))
+        observed = dict(uuid=guest["uuid"], mode=guest["mode"],
+                        installation_phase=(guest.get("installation") or {}).get("phase"),
+                        defined=domain is not None, active=bool(domain and domain.isActive()))
         if domain is not None:
             observed["state"] = domain.state(0)
             if domain.isActive():
@@ -169,7 +184,7 @@ def status(state, args):
                           network=network_observed), indent=2))
 
 
-def installers_up(state, args, operation, revision, report, save_report, report_dir):
+def lab_up(state, args, operation, revision, report, save_report, report_dir):
     config = configuration()
     manifest, key = enrollment(state)
     record = load_lab(state)
@@ -184,33 +199,48 @@ def installers_up(state, args, operation, revision, report, save_report, report_
                         "Expected a store-owned x86_64 QEMU emulator")
                 record = new_lab(config, manifest, inventory, state, operation, revision, str(Path(emulator).resolve()))
             validate_lab(record, config, manifest, inventory, state)
+            require_up_state(record, installers_only=args.installers_only)
             save = lambda: save_lab(state, record, operation)
+            disks = {disk["role"]: disk for disk in inventory["disks"]}
+            dac = inventory["doctor_proof"]["qemu_dac"]
+            # Inspect all existing owned definitions before changing either guest.
+            domains = {role: lookup_domain(conn, record, role, disks[role], dac) for role in record["guests"]}
             retain_assets(state, record, save)
             network = ensure_network(conn, record)
             report.update(lab_id=record["lab_id"], network_uuid=network.UUIDString(), guests={})
             save_report()
-            disks = {disk["role"]: disk for disk in inventory["disks"]}
-            dac = inventory["doctor_proof"]["qemu_dac"]
-            for role, guest in record["guests"].items():
+            for role in ("builder", "app"):
+                guest = record["guests"][role]
                 disk = disks[role]
                 ensure_nvram(guest, record, save)
-                domain = lookup_domain(conn, record, role, disk, dac)
+                domain = domains[role]
                 if domain is None:
                     # Durable UUID/metadata/disk intent and VARS identity already exist.
                     domain = conn.defineXML(domain_xml(record, role, disk, dac))
                     require(domain is not None, "Failed to define the recorded installer domain")
                 verify_domain(domain, record, role, disk, dac)
+                report["guests"][role] = dict(uuid=guest["uuid"])
+                if guest.get("installation") is not None:
+                    domain = handoff_installed(conn, domain, record, role, disk, dac, save)
+                    report["guests"][role]["resources"] = resource_observation(
+                        inventory, site, starting_mib=0 if domain.isActive() else config["guests"][role]["memory_mib"])
+                    report["guests"][role]["live_disk"] = start_installed(domain, record, role, disk, site, dac)
+                    report["guests"][role]["installed"] = verify_installed(state, record, role, manifest, key, save)
+                    save_report()
+                    continue
                 if not domain.isActive():
                     require(disk["phase"] == "ready", "Installer root allocation is incomplete")
+                    report["guests"][role]["resources"] = resource_observation(
+                        inventory, site, starting_mib=config["guests"][role]["memory_mib"])
                     with site.image(disk, writable=True) as descriptor:
                         blank = inspect_image(disk, descriptor, fresh=True)
-                        report["guests"][role] = dict(uuid=guest["uuid"], blank_before_start=blank)
+                        report["guests"][role]["blank_before_start"] = blank
                         save_report()
                         start_from_descriptor(domain, guest, disk, descriptor,
                                               lambda: site.check_image(disk, descriptor))
                 else:
                     require(domain.state(0)[0] in (1, 2), "Owned installer is paused/crashed; preserve and reconcile")
-                    report["guests"][role] = dict(uuid=guest["uuid"], reused_active=True)
+                    report["guests"][role]["reused_active"] = True
                 verify_domain(domain, record, role, disk, dac)
                 report["guests"][role]["live_disk"] = observe_descriptor_disk(domain, disk)
                 save_report()
@@ -222,9 +252,19 @@ def installers_up(state, args, operation, revision, report, save_report, report_
                 report["guests"][role]["console"] = observed
                 verify_domain(domain, record, role, disk, dac)
                 save_report()
+                if role == "builder" and not args.installers_only:
+                    report["guests"][role]["resources_before_install"] = resource_observation(inventory, site)
+                    print("Building and installing the exact committed builder system...", file=sys.stderr, flush=True)
+                    bootstrap_builder(state, record, disk, observed, manifest, key, hosts, revision, operation,
+                                      report_dir, save, report["guests"][role], save_report)
+                    domain = handoff_installed(conn, domain, record, role, disk, dac, save)
+                    report["guests"][role]["live_disk"] = start_installed(domain, record, role, disk, site, dac)
+                    report["guests"][role]["installed"] = verify_installed(state, record, role, manifest, key, save)
+                    save_report()
             report["workstation_dns"] = verify_workstation_dns(record)
             site.recheck()
-    return "Both installers ready; builder installation and nested KVM proof are pending."
+    return ("Both blank installers ready; builder installation and nested KVM proof are pending."
+            if args.installers_only else "Installed builder and owned app state verified; nested KVM acceptance remains separate.")
 
 
 def lab_down(state, args, operation, report, save_report):
@@ -234,6 +274,7 @@ def lab_down(state, args, operation, report, save_report):
     with inspect_configuration(disk_arguments(args.doctor_run), state) as (inventory, site, _, _), connection() as conn:
         require(inventory is not None, "Lab record is missing the authoritative disk inventory")
         validate_lab(record, configuration(), manifest, inventory, state)
+        require_up_state(record, installers_only=False)  # Do not stop a possibly live interrupted disko job.
         lookup_network(conn, record)  # Verify any same-name/UUID resource; leave the NAT alive.
         disks = {disk["role"]: disk for disk in inventory["disks"]}
         dac = inventory["doctor_proof"]["qemu_dac"]
@@ -269,7 +310,7 @@ def run_operation(state, args):
                                                   confirmed_live_xml=args.confirmed_live_xml, confirmed_proof=args.confirmed_proof)
             message = "Confirmed disposable definition retired; original synthetic image and evidence retained."
         elif args.action == "up":
-            message = installers_up(state, args, operation, revision, report, save, observation.parent)
+            message = lab_up(state, args, operation, revision, report, save, observation.parent)
         else:
             message = lab_down(state, args, operation, report, save)
         report.update(status="verified", completed_at=now(), result=message)
@@ -287,7 +328,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=COMMAND_GUIDE,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=("up", "down", "status", "fd-smoke", "fd-smoke-retire"))
-    parser.add_argument("--installers-only", action="store_true", help="explicit bounded up; builder installation remains pending")
+    parser.add_argument("--installers-only", action="store_true", help="bounded blank installers only, before any installation intent")
     parser.add_argument("--doctor-run", help="select accepted storage proof for a first disk allocation")
     parser.add_argument("--from-run", help="original reconciled smoke run for fd-smoke-retire")
     parser.add_argument("--expect-uuid", help="confirmed disposable UUID for fd-smoke-retire")
@@ -297,8 +338,6 @@ def main():
     parser.add_argument("--confirmed-proof", type=Path, help="private reconciliation proof for paused retirement")
     args = parser.parse_args()
     require(not args.installers_only or args.action == "up", "--installers-only belongs to up")
-    require(args.action != "up" or args.installers_only,
-            "Full lab-up bootstrap is pending. Use just lab-up --installers-only for the bounded installer stage.")
     retirement = (args.from_run, args.expect_uuid, args.confirmed_xml)
     require(all(retirement) if args.action == "fd-smoke-retire" else not any(retirement),
             "fd-smoke-retire requires --from-run, --expect-uuid and --confirmed-xml; other actions do not accept them")

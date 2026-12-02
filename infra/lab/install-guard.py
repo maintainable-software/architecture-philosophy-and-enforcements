@@ -116,7 +116,7 @@ def verify_boot_identity(descriptor):
     fields = Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()
     require(public_key(" ".join(fields[:2])) == descriptor["ssh_host_key"], "Installer SSH host key changed")
     candidates = []
-    for link in command_json(IP, "-json", "-4", "address", "show", "up", "scope", "global"):
+    for link in command_json(IP, "-json", "address", "show", "up", "scope", "global"):
         if link.get("ifname") == "lo":
             continue
         require((Path("/sys/class/net") / link["ifname"] / "device/driver").resolve().name == "virtio_net",

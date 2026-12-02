@@ -45,9 +45,10 @@ def trust_boot(state, record, role, observed, save):
     return hosts
 
 
-def ssh_options(known_hosts, key, *, authentication="publickey", log_level="ERROR"):
+def ssh_options(known_hosts, key, *, authentication="publickey", log_level="ERROR",
+                forwarding=False, proxy="none", host_alias=None):
     quoted_hosts = '"' + str(known_hosts).replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return [
+    options = [
         "ssh", "-F", "/dev/null", "-T", "-i", str(key),
         "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
         "-o", "CertificateFile=none", "-o", "PreferredAuthentications=" + authentication,
@@ -55,25 +56,50 @@ def ssh_options(known_hosts, key, *, authentication="publickey", log_level="ERRO
         "-o", "StrictHostKeyChecking=yes", "-o", "CheckHostIP=yes",
         "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={quoted_hosts}",
         "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no",
-        "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "CanonicalizeHostname=no",
+        "-o", "ProxyCommand=" + proxy, "-o", "ProxyJump=none", "-o", "CanonicalizeHostname=no",
         "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ForwardAgent=no",
-        "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=1",
+        "-o", "ClearAllForwardings=" + ("no" if forwarding else "yes"),
+        "-o", "RequestTTY=no", "-o", "PermitLocalCommand=no",
+        "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=1",
         "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2", "-o", "LogLevel=" + log_level,
     ]
+    if host_alias is not None:
+        options.extend(("-o", "HostKeyAlias=" + host_alias))
+    return options
 
 
-def ssh_result(options, hostname, script, *, timeout=90):
-    environment = {key: value for key, value in os.environ.items() if key not in ("SSH_AUTH_SOCK", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE")}
-    process = subprocess.Popen([*options, "root@" + hostname, script], stdin=subprocess.DEVNULL,
+def ssh_result(options, hostname, script, *, timeout=90, user="root", input_data=None):
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("SSH_") and key not in ("DISPLAY", "BASH_ENV", "ENV")}
+    require(user in ("root", "operator", "deploy"), "Unexpected SSH account")
+    require(input_data is None or len(input_data) <= 128 * 1024, "SSH script input exceeds its bound")
+    process = subprocess.Popen([*options, user + "@" + hostname, script],
+                               stdin=subprocess.DEVNULL if input_data is None else subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               env={**environment, "LC_ALL": "C"})
+                               env={**environment, "LC_ALL": "C"},
+                               pass_fds=(9,) if os.environ.get("HOMELAB_OPERATION_ID") else ())
     output = {process.stdout: bytearray(), process.stderr: bytearray()}
     pending = list(output)
     deadline = time.monotonic() + timeout
+    remaining = memoryview(input_data or b"")
+    sending = process.stdin
+    if sending is not None:
+        os.set_blocking(sending.fileno(), False)
     try:
         while pending:
             require(time.monotonic() < deadline, "SSH observation exceeded its deadline")
-            for stream in select.select(pending, [], [], max(0, min(0.25, deadline - time.monotonic())))[0]:
+            if sending is not None and not remaining:
+                sending.close()
+                sending = None
+            ready, writable, _ = select.select(pending, [sending] if sending else [], [],
+                                               max(0, min(0.25, deadline - time.monotonic())))
+            if writable:
+                try:
+                    remaining = remaining[os.write(sending.fileno(), remaining[:4096]):]
+                except BrokenPipeError:
+                    sending.close()
+                    sending = None
+            for stream in ready:
                 data = os.read(stream.fileno(), 16384)
                 if data:
                     output[stream].extend(data)
@@ -92,10 +118,12 @@ def ssh_result(options, hostname, script, *, timeout=90):
                 process.wait(timeout=3)
         process.stdout.close()
         process.stderr.close()
+        if process.stdin is not None and not process.stdin.closed:
+            process.stdin.close()
 
 
-def ssh_run(options, hostname, script, *, timeout=90):
-    result = ssh_result(options, hostname, script, timeout=timeout)
+def ssh_run(options, hostname, script, *, timeout=90, user="root", input_data=None):
+    result = ssh_result(options, hostname, script, timeout=timeout, user=user, input_data=input_data)
     require(result.returncode == 0, "Pinned installer SSH failed; no alternate authentication or host key was tried")
     return result.stdout.decode("utf-8")
 

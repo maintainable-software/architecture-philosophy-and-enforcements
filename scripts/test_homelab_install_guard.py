@@ -40,6 +40,25 @@ def blank_disk():
 
 
 class PublicDescriptorTests(unittest.TestCase):
+    def test_boot_identity_preserves_mac_data_without_admitting_ipv6_as_the_role_address(self):
+        descriptor, _, _ = public_fixture()
+
+        def network(*args):
+            link = dict(ifname="enp1s0", address=descriptor["mac"], addr_info=[
+                dict(family="inet6", scope="global", local="2001:db8::10"),
+                dict(family="inet", scope="global", local=descriptor["ipv4"]),
+            ])
+            if "-4" in args:
+                del link["address"]
+            return [link]
+
+        with patch.object(guard.socket, "gethostname", return_value="homelab-installer"), \
+             patch.object(guard.Path, "read_text", side_effect=[descriptor["domain_uuid"], descriptor["boot_id"], descriptor["ssh_host_key"]]), \
+             patch.object(guard.Path, "resolve", return_value=Path("/drivers/virtio_net")), \
+             patch.object(guard, "command_json", side_effect=network) as query:
+            guard.verify_boot_identity(descriptor)
+        query.assert_called_once_with(guard.IP, "-json", "address", "show", "up", "scope", "global")
+
     def test_role_allocation_and_temporary_host_identity_form_one_descriptor(self):
         descriptor, enrollment, inventory = public_fixture()
         guard.validate_descriptor(descriptor, enrollment, inventory)

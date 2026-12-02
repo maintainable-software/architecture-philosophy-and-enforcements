@@ -1,4 +1,4 @@
-"""Persistent installer definitions and semantic ownership checks before every domain action."""
+"""Exact installer/disk-only profiles and ownership checks before every domain action."""
 
 from pathlib import Path
 import time
@@ -9,8 +9,10 @@ from homelab_lab_assets import check_nvram
 from homelab_network import OWNER_NS, owner_attributes
 
 
-def domain_xml(record, role, disk, dac):
+def domain_xml(record, role, disk, dac, *, mode=None):
     guest = record["guests"][role]
+    mode = mode or guest.get("mode", "installer")
+    require(mode in ("installer", "installed"), "Unexpected domain boot profile")
     info = record["configuration"]["guests"][role]
     root = ET.Element("domain", type="kvm")
     ET.SubElement(root, "name").text = info["name"]
@@ -43,13 +45,14 @@ def domain_xml(record, role, disk, dac):
     ET.SubElement(image, "backingStore")
     ET.SubElement(image, "target", dev="vda", bus="virtio")
     ET.SubElement(image, "serial").text = disk["serial"]
-    ET.SubElement(image, "boot", order="2")
-    cdrom = ET.SubElement(devices, "disk", type="file", device="cdrom")
-    ET.SubElement(cdrom, "driver", name="qemu", type="raw")
-    ET.SubElement(cdrom, "source", file=record["assets"]["installer"]["file"])
-    ET.SubElement(cdrom, "target", dev="sda", bus="sata")
-    ET.SubElement(cdrom, "readonly")
-    ET.SubElement(cdrom, "boot", order="1")
+    ET.SubElement(image, "boot", order="2" if mode == "installer" else "1")
+    if mode == "installer":
+        cdrom = ET.SubElement(devices, "disk", type="file", device="cdrom")
+        ET.SubElement(cdrom, "driver", name="qemu", type="raw")
+        ET.SubElement(cdrom, "source", file=record["assets"]["installer"]["file"])
+        ET.SubElement(cdrom, "target", dev="sda", bus="sata")
+        ET.SubElement(cdrom, "readonly")
+        ET.SubElement(cdrom, "boot", order="1")
     interface = ET.SubElement(devices, "interface", type="network")
     ET.SubElement(interface, "mac", address=guest["mac"])
     ET.SubElement(interface, "source", network=record["configuration"]["network"]["name"])
@@ -90,9 +93,11 @@ def optional_alias(node, name):
                             and not (children[0].text or "").strip())
 
 
-def verify_domain_xml(xml, record, role, disk, dac):
+def verify_domain_xml(xml, record, role, disk, dac, *, mode=None):
     root = ET.fromstring(xml)
     guest = record["guests"][role]
+    mode = mode or guest.get("mode", "installer")
+    require(mode in ("installer", "installed"), "Unexpected domain boot profile")
     info = record["configuration"]["guests"][role]
     owner = root.find(f"./metadata/{{{OWNER_NS}}}owner")
     require(root.get("type") == "kvm" and root.findtext("uuid") == guest["uuid"]
@@ -148,27 +153,31 @@ def verify_domain_xml(xml, record, role, disk, dac):
                 f"Unexpected {kind} device")
     require(devices.findtext("emulator") == record["emulator"], "Recorded QEMU executable changed")
     images = devices.findall("disk")
-    require(len(images) == 2, "Installer must have exactly root disk and read-only ISO; backup stays detached")
+    require(len(images) == (2 if mode == "installer" else 1),
+            "Domain must contain exactly its root and selected installer media; backup stays detached")
     roots = [image for image in images if image.get("device") == "disk"]
     media = [image for image in images if image.get("device") == "cdrom"]
-    require(len(roots) == len(media) == 1, "Unexpected installer disk roles")
-    image, cdrom = roots[0], media[0]
-    require({child.tag for child in image} <= {"driver", "source", "backingStore", "target", "serial", "boot", "alias", "address"}
-            and {child.tag for child in cdrom} <= {"driver", "source", "backingStore", "target", "readonly", "boot", "alias", "address"},
+    require(len(roots) == 1 and len(media) == (1 if mode == "installer" else 0), "Unexpected domain disk roles")
+    image = roots[0]
+    require({child.tag for child in image} <= {"driver", "source", "backingStore", "target", "serial", "boot", "alias", "address"},
             "Unexpected disk mirroring, sharing, encryption or attachment policy")
     require(image.attrib == dict(type="file", device="disk") and image.find("driver").attrib ==
             dict(name="qemu", type="qcow2", cache="writeback", io="threads")
             and image.find("target").attrib == dict(dev="vda", bus="virtio")
-            and image.findtext("serial") == disk["serial"] and image.find("boot").get("order") == "2"
+            and image.findtext("serial") == disk["serial"]
+            and image.find("boot").attrib == dict(order="2" if mode == "installer" else "1")
             and image.find("readonly") is None and image.find("shareable") is None,
             "Root disk type, serial, access or boot order changed")
     exact_source(image.find("source"), dict(file=guest["source"], fdgroup=guest["fdgroup"]))
     backing = image.find("backingStore")
     require(backing is not None and not backing.attrib and not list(backing), "Root must have no backing chain")
-    require(cdrom.get("type") == "file" and cdrom.find("driver").attrib == dict(name="qemu", type="raw")
-            and cdrom.find("target").attrib == dict(dev="sda", bus="sata")
-            and cdrom.find("readonly") is not None and cdrom.find("boot").get("order") == "1", "Installer media changed")
-    exact_source(cdrom.find("source"), dict(file=record["assets"]["installer"]["file"]))
+    if mode == "installer":
+        cdrom = media[0]
+        require({child.tag for child in cdrom} <= {"driver", "source", "backingStore", "target", "readonly", "boot", "alias", "address"}
+                and cdrom.get("type") == "file" and cdrom.find("driver").attrib == dict(name="qemu", type="raw")
+                and cdrom.find("target").attrib == dict(dev="sda", bus="sata")
+                and cdrom.find("readonly") is not None and cdrom.find("boot").get("order") == "1", "Installer media changed")
+        exact_source(cdrom.find("source"), dict(file=record["assets"]["installer"]["file"]))
     interfaces = devices.findall("interface")
     require(len(interfaces) == 1 and interfaces[0].get("type") == "network"
             and interfaces[0].find("mac").get("address") == guest["mac"]
@@ -191,12 +200,20 @@ def verify_domain(domain, record, role, disk, dac):
     require(domain.UUIDString() == record["guests"][role]["uuid"] and domain.isPersistent()
             and not domain.autostart() and not domain.hasManagedSaveImage(0),
             "Domain persistence, autostart or managed-save policy changed")
-    verify_domain_xml(domain.XMLDesc(2), record, role, disk, dac)  # VIR_DOMAIN_XML_INACTIVE
+    inactive = domain.XMLDesc(2)  # VIR_DOMAIN_XML_INACTIVE
+    profile = "installer" if ET.fromstring(inactive).find("./devices/disk[@device='cdrom']") is not None else "installed"
+    guest = record["guests"][role]
+    allowed = {guest.get("mode", "installer")}
+    if (guest.get("installation") or {}).get("phase") == "handoff":
+        allowed = {"installer", "installed"}
+    require(profile in allowed, "Domain boot profile differs from durable handoff intent")
+    verify_domain_xml(inactive, record, role, disk, dac, mode=profile)
     if domain.isActive():
-        verify_domain_xml(domain.XMLDesc(0), record, role, disk, dac)
+        verify_domain_xml(domain.XMLDesc(0), record, role, disk, dac, mode=profile)
     source = Path(record["guests"][role]["source"])
     require(not source.exists() and not source.is_symlink(), "Descriptor-only descriptive filename must remain absent")
     check_nvram(record["guests"][role])
+    return profile
 
 
 def lookup_domain(connection, record, role, disk, dac):
