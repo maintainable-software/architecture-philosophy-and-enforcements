@@ -21,10 +21,28 @@
     };
   };
 
-  outputs = { nixpkgs, nixos-anywhere, ... }:
+  outputs = { self, nixpkgs, disko, sops-nix, nixos-anywhere, ... }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+      # Public inputs stay lazy so enrollment is unnecessary for the shell,
+      # diagnostics, firmware, storage probe or standalone nested KVM check.
+      enrollment = builtins.fromJSON (builtins.readFile ./infra/targets/lab/enrollment/identity.json);
+      inventory = builtins.fromJSON (builtins.readFile ./infra/lab/installers.json);
+      revision = self.rev or null;
+      mkInstalledHost = role: module: nixpkgs.lib.nixosSystem {
+        inherit system;
+        specialArgs = {
+          homelabRole = role;
+          homelabEnrollment = enrollment;
+          homelabInventory = inventory;
+          homelabRevision = revision;
+          homelabInstaller = nixos-anywhere.packages.${system}.default;
+        };
+        modules = [ module ] ++ nixpkgs.lib.optional (role == "builder") sops-nix.nixosModules.sops;
+      };
+      builder = mkInstalledHost "builder" ./infra/hosts/builder.nix;
+      lab = mkInstalledHost "app" ./infra/hosts/lab.nix;
       installer = nixpkgs.lib.nixosSystem {
         inherit system;
         # Keep enrollment resolution lazy: the shell, diagnostics, probe, and
@@ -41,7 +59,20 @@
       };
     in
     {
-      nixosConfigurations.lab-installer = installer;
+      nixosConfigurations = {
+        inherit builder lab;
+        lab-installer = installer;
+      };
+
+      # Build from a full clean Git revision. The only parameter is a public
+      # descriptor from enrolled disk/domain intent and trusted-console facts.
+      # The executable itself is the first --store-paths argument; the role's
+      # system.build.toplevel is the second. It accepts no runtime arguments.
+      lib.mkGuardedDisko = { descriptor }: import ./infra/lab/guarded-disko.nix {
+        inherit pkgs disko enrollment inventory revision descriptor;
+      };
+
+      checks.${system}.nested-kvm = import ./infra/tests/nested-kvm.nix { inherit pkgs; };
 
       packages.${system} = {
         storage-probe = import ./infra/lab/storage-probe.nix { inherit pkgs; };
@@ -49,6 +80,8 @@
         # Use the matching split flash pair under FV/. A domain owns a mutable
         # copy of OVMF_VARS.fd in native operator state; CODE stays read-only.
         lab-firmware = pkgs.OVMF.fd;
+        builder-system = builder.config.system.build.toplevel;
+        lab-system = lab.config.system.build.toplevel;
       };
 
       devShells.${system}.default = pkgs.mkShellNoCC {
