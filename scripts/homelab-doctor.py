@@ -102,18 +102,11 @@ def inspect_libvirt():
     else:
         report("INFO", f"Daemon-advertised default KVM QEMU UID:GID label: {dac.text}. "
                "Per-domain identity and disk access still require the guest probe.")
-    domain = ET.fromstring(query(
-        *VIRSH, "domcapabilities", "--virttype", "kvm", "--arch", "x86_64"
-    ))
-    if domain.findtext("domain") != "kvm" or domain.findtext("arch") != "x86_64":
-        report("BLOCKER", "Libvirt did not report x86_64 KVM domain support.")
+    kvm = caps.find("./guest[os_type='hvm']/arch[@name='x86_64']/domain[@type='kvm']")
+    if kvm is None:
+        report("BLOCKER", "Libvirt did not advertise x86_64 HVM/KVM guest support.")
     else:
-        report("OK", f"Libvirt supports x86_64 KVM using {domain.findtext('path')!r}.")
-    passthrough = domain.find("./cpu/mode[@name='host-passthrough']")
-    if passthrough is None or passthrough.get("supported") != "yes":
-        report("BLOCKER", "Libvirt does not report host CPU passthrough required by the builder.")
-    else:
-        report("OK", "Libvirt reports host CPU passthrough support.")
+        report("OK", "Libvirt advertises x86_64 HVM/KVM guest support.")
 
 
 def inspect_inventory():
@@ -347,7 +340,8 @@ def main():
     inspect("Host/VPN IPv4 ranges", inspect_host_networks, args.subnet)
     inspect("Libvirt IPv4 ranges", inspect_libvirt_networks, args.subnet)
     inspect("Storage observations", inspect_storage, args)
-    report("PENDING", "Actual builder CPU exposure and a sandboxed nested VM boot remain unproved.")
+    report("PENDING", "Actual builder host CPU passthrough, guest KVM exposure "
+           "and a sandboxed nested VM boot remain unproved.")
     if not args.read_only:
         report("BLOCKER", "Full doctor is incomplete: disposable guest storage proof "
                "is not implemented. Use --read-only to request only these observations.")
