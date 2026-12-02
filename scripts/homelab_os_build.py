@@ -1,9 +1,12 @@
 """Build operator-selected immutable OS runners as the ordinary builder account."""
 
+import base64
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 from homelab_builder_release import (
     RELEASES, builder_identity, builder_lock, command, environment, require, verify_release,
@@ -12,6 +15,27 @@ from homelab_builder_release import (
 
 def runner_expression(command_repository, command_revision, target_repository, revision, descriptor):
     code = 'git+' + Path(command_repository).as_uri() + '?rev=' + command_revision
+    return source_runner_expression(code, target_repository, revision, descriptor)
+
+
+def command_reference(contract):
+    source, revision, digest = (contract.get(name) for name in
+                                ('command_source', 'command_revision', 'command_nar_hash'))
+    require(isinstance(source, str)
+            and re.fullmatch(r'/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-source', source),
+            'Command source must be an exact immutable store source')
+    require(isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision),
+            'Command source requires its full commit')
+    require(isinstance(digest, str) and re.fullmatch(r'sha256-[A-Za-z0-9+/]{43}=', digest),
+            'Command source requires its recursive SHA256 NAR hash')
+    require(base64.b64encode(base64.b64decode(digest[7:], validate=True)).decode() == digest[7:],
+            'Command source NAR hash is not canonical')
+    # A store path plus rev alone is unlocked. Pin the real recursive NAR hash
+    # as well, preserving the complete command commit in pure local evaluation.
+    return 'path:' + source + '?rev=' + revision + '&narHash=' + quote(digest, safe='')
+
+
+def source_runner_expression(code, target_repository, revision, descriptor):
     target = 'git+' + Path(target_repository).as_uri() + '?rev=' + revision
     return ('(builtins.getFlake ' + json.dumps(code) + ').lib.mkOSRunner { target = builtins.getFlake '
             + json.dumps(target) + '; descriptor = builtins.fromJSON '
@@ -33,7 +57,10 @@ def build_runners(expected):
         directory = RELEASES / expected['revision'] / 'os-runners'
         directory.mkdir(mode=0o750, exist_ok=True)
         results = {}
-        for name, descriptor in (('provision', expected['descriptor']), ('dispatch', None)):
+        require(set(expected['runners']) in ({'dispatch'}, {'provision', 'dispatch'}),
+                'Expected a dispatch runner or the provision/dispatch pair')
+        for name in expected['runners']:
+            descriptor = expected['descriptor'] if name == 'provision' else None
             expression = runner_expression(code, expected['command_revision'], repository, expected['revision'], descriptor)
             selected = evaluate_runner(expression)
             require(selected == expected['runners'][name], 'Builder OS runner evaluation differs from operator selection')

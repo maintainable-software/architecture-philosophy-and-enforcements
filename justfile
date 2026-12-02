@@ -41,6 +41,10 @@ deploy target revision:
 builder-release target revision:
     @bash scripts/homelab-builder.sh release "$@"
 
+# Refresh only registered immutable OS command tooling at the exact clean HEAD.
+builder-commands target revision:
+    @bash scripts/homelab-builder.sh commands "$@"
+
 # Transfer automatically, then prove the exact local sandboxed nested KVM check.
 test-infra revision from="":
     @bash scripts/homelab-builder.sh test-infra "$@"

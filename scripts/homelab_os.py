@@ -33,7 +33,8 @@ def main(contract_path):
             return 0
         if action == 'dispatch':
             require(len(sys.argv) in (4, 5) and sys.argv[2] == 'lab', 'Usage: homelab-os dispatch lab FULL_REVISION [OPERATION_ID]')
-            return dispatch(contract, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
+            return dispatch(contract, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None,
+                            contract_path=contract_path)
         require(len(sys.argv) == 3 and action in ('provision', 'recover-mounted', 'finish', 'deploy'),
                 'Expected one bounded OS operation request')
         require(len(sys.argv[2]) < 32768, 'OS request exceeds its bound')

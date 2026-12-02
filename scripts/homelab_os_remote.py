@@ -17,17 +17,19 @@ from homelab_os_dispatch import service_command
 
 
 REGISTER = r'''
-import fcntl, json, os, pathlib, re, stat, subprocess, sys
+import base64, fcntl, json, os, pathlib, re, stat, subprocess, sys
 request = json.loads(sys.argv[1])
 def immutable(path, directory=False):
     assert str(path).startswith('/nix/store/') and path.resolve(strict=True) == path
     s = path.lstat()
     assert (stat.S_ISDIR(s.st_mode) if directory else stat.S_ISREG(s.st_mode))
     assert s.st_uid == 0 and not s.st_mode & 0o222
-def inspect_runner(value):
+def inspect_runner(value, source_required=False):
     runner = pathlib.Path(value)
+    assert re.fullmatch('/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-homelab-os', str(runner))
     immutable(runner, directory=True)
     immutable(runner / 'bin/homelab-os')
+    assert os.access(runner / 'bin/homelab-os', os.X_OK)
     refs = subprocess.run(['/run/current-system/sw/bin/nix-store', '--query', '--references', str(runner)],
                           check=True, capture_output=True, timeout=30).stdout
     assert len(refs) <= 32768
@@ -38,8 +40,20 @@ def inspect_runner(value):
     contract = json.loads(contracts[0].read_text())
     assert contract['schema_version'] == 1 and contract['target'] == 'lab' and contract['descriptor'] is None
     assert all(re.fullmatch('[0-9a-f]{40}', contract[key]) for key in ('revision', 'command_revision'))
+    # Legacy registrations lack these fields. Preserve their exact immutable
+    # runner and roots while requiring the complete source binding on new code.
+    if source_required or 'command_source' in contract or 'command_nar_hash' in contract:
+        source, digest = contract['command_source'], contract['command_nar_hash']
+        assert re.fullmatch('/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-source', source)
+        assert re.fullmatch('sha256-[A-Za-z0-9+/]{43}=', digest)
+        assert base64.b64encode(base64.b64decode(digest[7:], validate=True)).decode() == digest[7:]
+        immutable(pathlib.Path(source), directory=True)
+        assert source in refs.decode().splitlines()
+        observed = subprocess.run(['/run/current-system/sw/bin/nix', 'hash', 'path', '--type', 'sha256', source],
+                                  check=True, capture_output=True, timeout=120).stdout
+        assert observed.decode().strip() == digest
     return runner, contract
-runner, contract = inspect_runner(request['runner'])
+runner, contract = inspect_runner(request['runner'], source_required=True)
 assert contract == request['contract']
 assert contract['manifest']['enrollment_id'] == request['enrollment_id']
 assert contract['public_sha256'] == request['public_sha256']
@@ -142,9 +156,11 @@ def deliver_source(api, peer, expected, requested, operation, directory):
     return receipt
 
 
-def prepare_sources(state, revision, operation, directory, descriptor):
+def prepare_sources(state, revision, operation, directory, descriptor, *, commands_only=False):
     api = source_api()
     command_revision = api['clean_command_revision']()
+    require(not commands_only or (revision == command_revision and descriptor is None),
+            'Command refresh requires the exact clean command commit and no install descriptor')
     manifest, requested = api['public_request'](revision)
     peer = connection(state, manifest, requested['public_sha256'])
     _, command_inputs = api['public_request'](command_revision)
@@ -156,7 +172,8 @@ def prepare_sources(state, revision, operation, directory, descriptor):
     for item in ({revision: requested, command_revision: command_inputs}).values():
         deliver_source(api, peer, expected, item, operation, directory)
     selected = {}
-    for name, value in (('provision', descriptor), ('dispatch', None)):
+    requests = [('dispatch', None)] if commands_only else [('provision', descriptor), ('dispatch', None)]
+    for name, value in requests:
         selected[name] = evaluate_runner(runner_expression(REPO, command_revision, REPO, revision, value),
                                         evaluator=workstation_command)
     expected['runners'] = selected
@@ -169,7 +186,7 @@ def prepare_sources(state, revision, operation, directory, descriptor):
     registered = run_operator(peer, ['/run/wrappers/bin/sudo', '-n', '/run/current-system/sw/bin/python3', '-I', '-c', REGISTER,
                                     json.dumps(registration)], directory, 'register', timeout=360)
     require(registered == registration, 'Installed native dispatcher differs from the independently selected runner')
-    return peer, selected['provision']
+    return peer, selected['dispatch' if commands_only else 'provision']
 
 
 def clean_environment():

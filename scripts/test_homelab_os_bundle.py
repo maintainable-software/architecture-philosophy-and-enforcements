@@ -8,6 +8,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import homelab_builder_release as builder_release
 import homelab_os_bundle as transport
+import homelab_os_dispatch as native
 from homelab_os_dispatch import service_command, verified_bundle_snapshot
 from homelab_os_remote import REGISTER
 
@@ -190,8 +192,10 @@ class RegistrationRefreshTests(unittest.TestCase):
         self.commands = self.root / 'commands'
         self.commands.mkdir(mode=0o755)
         self.commands.chmod(0o755)
-        self.old = self.runner('old-homelab-os', 'a' * 40)
-        self.new = self.runner('new-homelab-os', 'b' * 40)
+        self.nar_hash = 'sha256-' + 'A' * 43 + '='
+        self.omit_source = False
+        self.old = self.runner('1' * 32 + '-homelab-os', 'a' * 40, legacy=True)
+        self.new = self.runner('2' * 32 + '-homelab-os', 'c' * 40)
         self.old_request = dict(runner=str(self.old[0]), enrollment_id='synthetic-enrollment',
                                 public_sha256=self.old[1]['public_sha256'])
         (self.commands / 'registration.json').write_text(json.dumps(self.old_request))
@@ -205,7 +209,7 @@ class RegistrationRefreshTests(unittest.TestCase):
         self.active = b'inactive\n'
         self.roots = []
 
-    def runner(self, name, revision):
+    def runner(self, name, revision, *, legacy=False):
         path = self.store / name
         (path / 'bin').mkdir(parents=True)
         (path / 'bin/homelab-os').write_text('immutable fixture executable')
@@ -215,6 +219,11 @@ class RegistrationRefreshTests(unittest.TestCase):
         contract = dict(schema_version=1, target='lab', descriptor=None, revision=revision, command_revision=revision,
                         manifest={'enrollment_id': 'synthetic-enrollment'}, inventory_sha256='c' * 64,
                         public_sha256={key: 'd' * 64 for key in builder_release.PUBLIC_FILES})
+        if not legacy:
+            source = self.store / ('3' * 32 + '-source')
+            source.mkdir(mode=0o555)
+            source.chmod(0o555)
+            contract.update(command_source=str(source), command_nar_hash=self.nar_hash)
         contract_path = self.store / (name + '-homelab-os-contract.json')
         contract_path.write_text(json.dumps(contract))
         contract_path.chmod(0o444)
@@ -225,7 +234,14 @@ class RegistrationRefreshTests(unittest.TestCase):
             if arguments[0].endswith('/systemctl'):
                 return SimpleNamespace(stdout=self.active)
             if arguments[1:3] == ['--query', '--references']:
-                return SimpleNamespace(stdout=(arguments[3] + '-homelab-os-contract.json\n').encode())
+                path = arguments[3] + '-homelab-os-contract.json'
+                contract = json.loads(Path(path).read_text())
+                refs = [path]
+                if 'command_source' in contract and not self.omit_source:
+                    refs.append(contract['command_source'])
+                return SimpleNamespace(stdout=('\n'.join(refs) + '\n').encode())
+            if arguments[1:3] == ['hash', 'path']:
+                return SimpleNamespace(stdout=(self.nar_hash + '\n').encode())
             self.assertEqual(arguments[1], '--add-root')
             self.roots.append(arguments[2])
             Path(arguments[2]).symlink_to(arguments[-1])
@@ -245,12 +261,85 @@ class RegistrationRefreshTests(unittest.TestCase):
                     os.close(namespace['lock'])
         return json.loads(output.getvalue())
 
-    def test_normal_provision_refreshes_legacy_registration_to_exact_verified_runner_and_roots_both(self):
+    def test_command_refresh_preserves_legacy_registration_runner_and_roots_both_generations(self):
         self.assertEqual(self.register(), self.request)
         self.assertEqual((self.commands / 'homelab-os').resolve(), self.new[0] / 'bin/homelab-os')
         self.assertEqual((self.commands / 'runner').resolve(), self.new[0])
         self.assertEqual(json.loads((self.commands / 'registration.json').read_text()), self.request)
         self.assertEqual({Path(path).resolve() for path in self.roots}, {self.old[0], self.new[0]})
+
+    def test_native_dispatch_uses_only_registered_contract_links_and_source_references(self):
+        self.register()
+        contract_path = Path(str(self.new[0]) + '-homelab-os-contract.json')
+        fullmatch = re.fullmatch
+        def relocated_pattern(pattern, value, *args, **kwargs):
+            return fullmatch(pattern.replace('/nix/store/', re.escape(str(self.store)) + '/'), value, *args, **kwargs)
+        def command(*arguments):
+            if arguments[:3] == ('nix-store', '--query', '--references'):
+                refs = [str(contract_path)]
+                if not self.omit_source:
+                    refs.append(self.new[1]['command_source'])
+                return '\n'.join(refs)
+            self.assertEqual(arguments[:5], ('nix', 'hash', 'path', '--type', 'sha256'))
+            return self.nar_hash
+        with patch.object(native, 'COMMANDS', self.commands), patch.object(re, 'fullmatch', relocated_pattern), \
+             patch.object(native, 'command', side_effect=command), \
+             patch.object(native, 'read_contract', side_effect=lambda path: json.loads(Path(path).read_text())):
+            with native.registered_command_source(self.new[1], contract_path) as reference:
+                self.assertIn('?rev=' + 'c' * 40 + '&narHash=', reference)
+                with (self.commands / '.registration.lock').open('rb') as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaisesRegex(RuntimeError, 'root registration'):
+                with native.registered_command_source(dict(self.new[1], command_revision='d' * 40), contract_path):
+                    self.fail('Foreign command contract reached native work')
+            self.omit_source = True
+            with self.assertRaisesRegex(RuntimeError, 'exact command source and contract'):
+                with native.registered_command_source(self.new[1], contract_path):
+                    self.fail('Unreferenced command source reached native work')
+            self.omit_source = False
+            (self.commands / 'runner').unlink()
+            (self.commands / 'runner').symlink_to(self.old[0])
+            with self.assertRaisesRegex(RuntimeError, 'registration links differ'):
+                with native.registered_command_source(self.new[1], contract_path):
+                    self.fail('Foreign command runner reached native work')
+
+    def rewrite_new_contract(self):
+        path = Path(str(self.new[0]) + '-homelab-os-contract.json')
+        path.chmod(0o600)
+        path.write_text(json.dumps(self.new[1]))
+        path.chmod(0o444)
+
+    def test_new_registration_without_command_source_binding_is_refused_without_changing_legacy(self):
+        self.new[1].pop('command_source')
+        self.rewrite_new_contract()
+        with self.assertRaises(KeyError):
+            self.register()
+        self.assertEqual((self.commands / 'runner').resolve(), self.old[0])
+        self.assertEqual(self.roots, [])
+
+    def test_unknown_command_source_is_refused_before_changing_registration(self):
+        self.new[1]['command_source'] = str(self.store / ('4' * 32 + '-source'))
+        self.rewrite_new_contract()
+        with self.assertRaises(FileNotFoundError):
+            self.register()
+        self.assertEqual((self.commands / 'runner').resolve(), self.old[0])
+        self.assertEqual(self.roots, [])
+
+    def test_source_absent_from_immutable_runner_references_is_refused(self):
+        self.omit_source = True
+        with self.assertRaises(AssertionError):
+            self.register()
+        self.assertEqual((self.commands / 'runner').resolve(), self.old[0])
+        self.assertEqual(self.roots, [])
+
+    def test_different_recursive_source_nar_hash_is_refused(self):
+        self.new[1]['command_nar_hash'] = 'sha256-' + 'B' * 42 + 'A='
+        self.rewrite_new_contract()
+        with self.assertRaises(AssertionError):
+            self.register()
+        self.assertEqual((self.commands / 'runner').resolve(), self.old[0])
+        self.assertEqual(self.roots, [])
 
     def test_active_operation_refuses_refresh_before_replacing_registration(self):
         self.active = b'activating\n'

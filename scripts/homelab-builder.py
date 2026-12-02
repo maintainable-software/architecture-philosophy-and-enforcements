@@ -19,6 +19,7 @@ from homelab_lab_state import now, write_observation
 
 COMMAND_GUIDE = """
 just builder-release lab REV  transfer a full committed public revision to the builder
+just builder-commands lab REV refresh registered OS tooling; REV must be clean HEAD
 just test-infra REV           transfer it, then prove the exact nested KVM check locally
 
 REV is a full 40-character commit available in this repository. The command
@@ -39,7 +40,13 @@ Both commands retain their private workstation evidence in the shared operation
 journal. Builder logs/requests/results live under the release's runs/RUN_ID.
 After interruption inspect the workstation record and remote lock, release and
 run evidence before reconciling; no source tree or test output is silently reset.
-These commands qualify source and nested infrastructure only, not an app release.
+builder-commands builds and registers only the immutable dispatch runner from
+REV. It authenticates to the installed builder, preserves previous registered
+runners and GC roots, and refuses an active native operation. It does not read
+app deployment state, use app credentials, contact the app, or change its pending
+candidate. Native deploy subsequently combines that registered command source
+with the requested, already-staged complete target commit.
+These commands do not install or activate an app release.
 """
 
 
@@ -103,6 +110,16 @@ def run_operation(state, args):
                   command_revision=command_revision, revision=args.revision, started_at=now())
     write_json(report_path, report)
     try:
+        if args.action == 'commands':
+            from homelab_os_remote import prepare_sources
+            require(args.revision == command_revision, 'Command refresh requires the exact clean command commit')
+            _, selected = prepare_sources(state, args.revision, operation, directory, None, commands_only=True)
+            report.update(status='verified', runner=selected, completed_at=now())
+            write_json(report_path, report)
+            write_observation(observation, f"Builder command tooling {args.revision} registered; evidence {report_path}.")
+            print(json.dumps(dict(status='verified', command_revision=args.revision, runner=selected['runner'],
+                                  evidence=str(report_path)), indent=2))
+            return
         bundle, transfer = make_bundle(args.revision, directory)
         receiver = (REPO / "scripts/homelab_builder_release.py").read_text()
         with bundle.open("rb") as stream:
@@ -145,6 +162,9 @@ def main():
     release = actions.add_parser("release")
     release.add_argument("target", choices=("lab",))
     release.add_argument("revision")
+    commands = actions.add_parser('commands')
+    commands.add_argument('target', choices=('lab',))
+    commands.add_argument('revision')
     nested = actions.add_parser("test-infra")
     nested.add_argument("revision")
     nested.add_argument("from_revision", nargs="?")
@@ -157,7 +177,9 @@ def main():
         return 0
     with read_lock(state):
         journal_ready(state)
-        clean_command_revision()
+        command_revision = clean_command_revision()
+        require(args.action != 'commands' or args.revision == command_revision,
+                'Command refresh requires the exact clean command commit')
         manifest, requested = public_request(args.revision)
         connection(state, manifest, requested["public_sha256"])
     intent = f"Builder {args.action}; public revision {args.revision}; target lab; ordinary build account"

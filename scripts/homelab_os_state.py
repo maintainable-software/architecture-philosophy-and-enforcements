@@ -14,6 +14,7 @@ from homelab_disk_state import private, read_json, require, write_json
 from homelab_enrollment_store import new_private_file, private_directory
 from homelab_install import guard_interpreter, permanent_hosts
 from homelab_install_transport import tool_output
+from homelab_os_build import command_reference
 
 
 STATE = Path('/var/lib/homelab/deploy/os')
@@ -35,6 +36,7 @@ def read_contract(path):
             and re.fullmatch(r'[0-9a-f]{40}', value.get('revision', ''))
             and re.fullmatch(r'[0-9a-f]{40}', value.get('command_revision', '')),
             'Invalid immutable OS runner contract')
+    command_reference(value)
     return value
 
 
@@ -149,6 +151,7 @@ def new_run(operation, action, contract):
     private_directory(directory)
     report = dict(schema_version=1, operation_id=operation, action=action, status='started',
                   revision=contract['revision'], command_revision=contract['command_revision'],
+                  command_source=contract['command_source'], command_nar_hash=contract['command_nar_hash'],
                   system=contract['artifacts']['system'], lock_sha256=contract['lock_sha256'],
                   public_sha256=contract['public_sha256'], inventory_sha256=contract['inventory_sha256'])
     write_json(directory / 'report.json', report)

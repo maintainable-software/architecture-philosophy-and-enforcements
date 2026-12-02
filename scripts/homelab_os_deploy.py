@@ -9,6 +9,7 @@ import time
 
 from homelab_disk_state import require, write_json
 from homelab_install_transport import environment, new_file, temporary_tree
+from homelab_installer_console import sanitized
 from homelab_installer_ssh import ssh_options, ssh_result
 from homelab_os_state import (
     bind_target, credential, installed_hosts, new_run, save_target, target, target_lock,
@@ -82,10 +83,25 @@ def copy_closure(system, key, hosts, directory):
         require(result.returncode == 0, 'Exact app closure transfer failed; activation was not requested')
 
 
-def activate(options, action, contract):
-    script = shlex.join(['/run/wrappers/bin/sudo', '-n', '/run/current-system/sw/bin/homelab-activate', action,
+def activate(options, action, contract, directory):
+    require(action in ('switch', 'reboot'), 'Expected switch or reboot')
+    script = shlex.join(['/run/current-system/sw/bin/python3', '-I', '-', action,
                          contract['artifacts']['system'], contract['revision']])
-    result = ssh_result(options, 'app.lab.test', script, user='deploy', timeout=180)
+    details = dict(action=action, system=contract['artifacts']['system'], revision=contract['revision'],
+                   status='no-exit-observed')
+    try:
+        result = ssh_result(options, 'app.lab.test', script, user='deploy', timeout=180,
+                            input_data=Path(__file__).with_name('homelab_os_activate.py').read_bytes())
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        details['error'] = type(error).__name__
+        write_json(directory / ('activation-' + action + '.json'), details)
+        raise
+    # Only the bounded response to the fixed public action is retained, in this
+    # private operation directory. Never serialize SSH argv or the environment.
+    details.update(status='returned', returncode=result.returncode,
+                   stdout=sanitized(result.stdout[-4096:]), stderr=sanitized(result.stderr[-4096:]),
+                   stdout_truncated=len(result.stdout) > 4096, stderr_truncated=len(result.stderr) > 4096)
+    write_json(directory / ('activation-' + action + '.json'), details)
     # The helper queues reboot only after it has verified current/profile. Its
     # exit must be observed; a dropped SSH result remains unresolved for retry.
     require(result.returncode == 0, 'App activation/reboot command did not return success')
@@ -143,12 +159,12 @@ def deploy(contract, operation):
                     value['deployment'] = pending
                     save_target(value)  # Durable candidate intent before copy or activation.
                 copy_closure(candidate, credential(contract), installed_hosts(contract), directory)
-                activate(options, 'switch', contract)
+                activate(options, 'switch', contract, directory)
                 switched = observe(contract, value, options, exact=True)
                 verify_persistence(pending['before'], switched)
                 report['switched'] = switched
                 write_json(directory / 'report.json', report)
-                activate(options, 'reboot', contract)
+                activate(options, 'reboot', contract, directory)
                 after = wait_observation(contract, value, options, previous_boot=switched['boot_id'])
                 execution = 'switched-and-rebooted'
             verify_persistence(value['accepted'], after)

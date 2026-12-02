@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import runpy
@@ -170,6 +171,52 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.value['accepted_revision'], 'b' * 40)
         self.assertNotIn('deployment', self.value)
         self.assertEqual(self.value['accepted']['marker'], self.before['marker'])
+
+    def test_retained_exact_candidate_resumes_with_new_command_revision_and_original_reboot_evidence(self):
+        self.contract['command_revision'] = 'c' * 40
+        self.value['deployment'] = dict(operation_id='run-OLD1234567', revision='b' * 40,
+                                        system='/nix/store/system-b', before=deepcopy(self.before))
+        switched = dict(self.before, system='/nix/store/system-b', profile='/nix/store/system-b', revision='b' * 40)
+        booted = dict(switched, booted='/nix/store/system-b', boot_id='boot-b')
+        activation, reboot = Mock(), Mock(return_value=booted)
+        with tempfile.TemporaryDirectory() as name:
+            result = self.invoke(Path(name), [self.before, switched], activate=activation, reboot=reboot)
+        self.assertEqual(result['execution'], 'switched-and-rebooted')
+        self.assertEqual([call.args[1] for call in activation.call_args_list], ['switch', 'reboot'])
+        self.assertTrue(all(call.args[2]['revision'] == 'b' * 40 for call in activation.call_args_list))
+        self.assertEqual(reboot.call_args.kwargs['previous_boot'], 'boot-a')
+        self.assertEqual(self.value['accepted']['marker'], self.before['marker'])
+        self.assertNotIn('deployment', self.value)
+
+    def test_activation_failure_keeps_bounded_action_output_and_exact_request_without_ssh_context(self):
+        response = SimpleNamespace(returncode=1, stdout=b'x' * 5000,
+                                   stderr=b'sudo: canonical helper denied\n')
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            with patch.object(deployment, 'ssh_result', return_value=response) as ssh, \
+                 self.assertRaisesRegex(RuntimeError, 'did not return success'):
+                deployment.activate(['private-ssh-context'], 'switch', self.contract, root)
+            details = json.loads((root / 'activation-switch.json').read_text())
+            self.assertEqual(details['returncode'], 1)
+            self.assertEqual(details['action'], 'switch')
+            self.assertEqual(details['revision'], 'b' * 40)
+            self.assertTrue(details['stdout_truncated'])
+            self.assertEqual(len(details['stdout']), 4096)
+            self.assertIn('canonical helper denied', details['stderr'])
+            self.assertNotIn('private-ssh-context', json.dumps(details))
+            self.assertEqual((root / 'activation-switch.json').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(ssh.call_args.kwargs['user'], 'deploy')
+            self.assertIn('installed_helper', ssh.call_args.kwargs['input_data'].decode())
+
+    def test_missing_activation_exit_is_recorded_as_unresolved_without_guessing_success(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            with patch.object(deployment, 'ssh_result', side_effect=RuntimeError('connection lost')), \
+                 self.assertRaisesRegex(RuntimeError, 'connection lost'):
+                deployment.activate([], 'reboot', self.contract, root)
+            details = json.loads((root / 'activation-reboot.json').read_text())
+            self.assertEqual(details['status'], 'no-exit-observed')
+            self.assertNotIn('returncode', details)
 
     def test_unchanged_boot_id_never_satisfies_reboot_verification(self):
         with patch.object(deployment, 'observe', return_value={'boot_id': 'unchanged'}), \

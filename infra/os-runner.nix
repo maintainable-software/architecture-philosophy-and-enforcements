@@ -17,6 +17,8 @@ let
     inherit revision descriptor artifacts;
     swappiness = target.nixosConfigurations.lab.config.boot.kernel.sysctl."vm.swappiness";
     command_revision = commandRevision;
+    command_source = "${commandSource}";
+    command_nar_hash = commandSource.narHash;
     source = "${source}";
     lock_sha256 = digest "${source}/flake.lock";
     inventory_sha256 = digest "${source}/infra/lab/installers.json";
@@ -31,6 +33,7 @@ let
 in
 assert builtins.isString revision && builtins.match "[0-9a-f]{40}" revision != null;
 assert builtins.isString commandRevision && builtins.match "[0-9a-f]{40}" commandRevision != null;
+assert builtins.isString commandSource.narHash;
 (pkgs.writeShellScriptBin "homelab-os" ''
   export PATH=${pkgs.lib.makeBinPath [ pkgs.age pkgs.git pkgs.nix pkgs.openssh pkgs.python3 pkgs.util-linux pkgs.coreutils pkgs.systemd ]}:/run/wrappers/bin
   exec ${pkgs.python3}/bin/python3 -I -c 'import sys; sys.dont_write_bytecode = True; sys.path.insert(0, "${commandSource}/scripts"); from homelab_os import main; raise SystemExit(main("${contract}"))' "$@"
