@@ -1,9 +1,11 @@
 """A bounded disposable proof of the production FD bridge, before enrolled disks are touched."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -58,13 +60,23 @@ def verify_smoke_domain(domain, record):
             "Disposable descriptive filename must remain absent")
 
 
-def quit_paused(domain, record):
+def require_prelaunch(domain, record):
     import libvirt
 
     verify_smoke_domain(domain, record)
-    require(domain.state(0)[0] == libvirt.VIR_DOMAIN_PAUSED,
+    require(domain.isActive() and tuple(domain.state(0)) == (libvirt.VIR_DOMAIN_PAUSED, libvirt.VIR_DOMAIN_PAUSED_USER),
             "Disposable proof guest unexpectedly executed; preserve it for inspection")
-    # No guest instruction was executed. QMP quit orderly closes/flushed QEMU's
+    status = qmp(domain, "query-status")
+    require(status.get("status") == "prelaunch" and status.get("running") is False,
+            "Disposable QEMU must remain paused before any guest instruction")
+    return status
+
+
+def quit_paused(domain, record):
+    import libvirt
+
+    require_prelaunch(domain, record)
+    # No guest instruction was executed. QMP quit orderly closes/flushes QEMU's
     # block graph; this is disposable-process cleanup, not guest ACPI evidence.
     try:
         qmp(domain, "quit")
@@ -74,6 +86,55 @@ def quit_paused(domain, record):
     while domain.isActive() and time.monotonic() < deadline:
         time.sleep(0.1)
     require(not domain.isActive(), "Paused disposable QEMU did not exit; preserve resources for reconciliation")
+    require(domain.state(0)[0] == libvirt.VIR_DOMAIN_SHUTOFF, "Disposable QEMU did not reach shutoff state")
+
+
+def observe_smoke_graph(domain, disk):
+    """The disposable has exactly one connected qcow2 -> file -> FD graph."""
+    observed = observe_descriptor_disk(domain, disk)
+    require(all(re.fullmatch(r"[A-Za-z0-9._-]+", observed[key]) for key in ("root_node", "file_node")),
+            "Unexpected disposable QEMU node name")
+    nodes = qmp(domain, "query-named-block-nodes")
+    roots = [node for node in nodes if node.get("node-name") == observed["root_node"]]
+    files = [node for node in nodes if node.get("node-name") == observed["file_node"]]
+    require(len(nodes) == 2 and len(roots) == len(files) == 1
+            and roots[0].get("drv") == "qcow2" and roots[0].get("ro") is False
+            and roots[0].get("children") == [{"child": "file", "node-name": observed["file_node"]}]
+            and files[0].get("drv") == "file" and files[0].get("ro") is False
+            and files[0].get("file") == observed["filename"] and files[0].get("children") == [],
+            "Disposable QEMU block graph is not the exact connected standalone image")
+    return observed
+
+
+def read_smoke_sector(domain, record, descriptor, recheck, directory):
+    """Decode only after QEMU exits, using the original held input FD and an owned output FD."""
+    require(not domain.isActive(), "Offline sector capture requires an inactive disposable")
+    recheck()
+    require(identity(os.fstat(descriptor)) == record["disk"]["file_identity"], "Sector input descriptor changed")
+    require(not Path(record["source"]).exists() and not Path(record["source"]).is_symlink(),
+            "Disposable descriptive filename must remain absent")
+    # qemu-img diagnostics are text; image bytes go only to this private capture.
+    # No -U/shared-lock bypass and no image filename fallback are permitted.
+    with tempfile.TemporaryFile(dir=directory) as capture:
+        capture_identity = identity(os.fstat(capture.fileno()))
+        command("qemu-img", "dd", "-f", "qcow2", f"if=/proc/self/fd/{descriptor}",
+                f"of=/proc/self/fd/{capture.fileno()}", "bs=4096", "count=1",
+                descriptors=(descriptor, capture.fileno()))
+        require(identity(os.fstat(capture.fileno())) == capture_identity, "Sector capture descriptor changed")
+        require(os.fstat(capture.fileno()).st_size == 4096, "QEMU image capture must contain exactly 4096 bytes")
+        contents = os.pread(capture.fileno(), 4097, 0)
+    recheck()
+    require(not domain.isActive(), "Disposable restarted during offline sector capture")
+    return contents
+
+
+def verify_smoke_sector(contents, expected, rejected):
+    require(contents == bytes([expected]) * 4096,
+            f"Disposable sector does not contain exactly 4096 bytes of pattern {expected}")
+    require(rejected and all(value != expected and contents != bytes([value]) * 4096 for value in rejected),
+            "Disposable sector negative controls did not reject previous/wrong patterns")
+    return dict(bytes=len(contents), pattern=expected, sha256=hashlib.sha256(contents).hexdigest(),
+                rejected_patterns=list(rejected))
 
 
 def require_missing_group_refusal(error, fdgroup):
@@ -111,24 +172,21 @@ def fd_smoke(state, operation, report_dir, revision):
         command("qemu-img", "create", "-f", "qcow2", "-o", "preallocation=off,lazy_refcounts=off",
                 f"/proc/self/fd/{descriptor}", str(record["disk"]["logical_bytes"]), descriptors=(descriptor,))
         inspect_image(record["disk"], descriptor, fresh=True)
-        # A known synthetic sector proves QEMU sees the supplied image, beyond
-        # the FD graph's shape. No enrolled image is opened or modified here.
-        pattern = 0x5A
-        command("qemu-io", "-f", "qcow2", "-c", f"write -P {pattern} 0 4096",
-                f"/proc/self/fd/{descriptor}", descriptors=(descriptor,))
-        os.fsync(descriptor)
 
         def recheck():
             same_identity(path, record["disk"]["file_identity"])
             require(identity(os.fstat(descriptor)) == record["disk"]["file_identity"], "Disposable image descriptor changed")
+            require(not Path(record["source"]).exists() and not Path(record["source"]).is_symlink(),
+                    "Disposable descriptive filename must remain absent")
 
         # A fresh connection on each cold boot proves an old association cannot
-        # accidentally satisfy a later start.
-        for boot in range(2):
+        # accidentally satisfy a later start. Only QEMU writes either marker.
+        previous = 0
+        for boot, pattern in enumerate((0x5A, 0xA5), start=1):
             with connection() as conn:
                 matches = [item for item in conn.listAllDomains(0)
                            if item.UUIDString() == record["uuid"] or item.name() == record["name"]]
-                if boot == 0:
+                if boot == 1:
                     require(not matches, "Disposable UUID/name collision")
                     domain = conn.defineXML(smoke_xml(record))
                 else:
@@ -136,6 +194,11 @@ def fd_smoke(state, operation, report_dir, revision):
                     domain = matches[0]
                 verify_smoke_domain(domain, record)
                 require(not domain.isActive(), "Disposable domain is already active")
+                before = verify_smoke_sector(read_smoke_sector(domain, record, descriptor, recheck, directory),
+                                             previous, (pattern, previous ^ 1))
+                record["attempt"] = dict(number=boot, status="before-start", sector_before=before,
+                                         expected_after=pattern, descriptor_identity=identity(os.fstat(descriptor)))
+                save()
                 failed = None
                 try:
                     domain.createWithFlags(libvirt.VIR_DOMAIN_START_PAUSED)
@@ -143,20 +206,39 @@ def fd_smoke(state, operation, report_dir, revision):
                     failed = error
                 require_missing_group_refusal(failed, record["fdgroup"])
                 require(not domain.isActive(), "Unassociated startup unexpectedly created a process")
+                record["attempt"]["missing_group_refused"] = True
+                save()
                 start_from_descriptor(domain, record, record["disk"], descriptor, recheck, paused=True)
-                verify_smoke_domain(domain, record)
-                observed = observe_descriptor_disk(domain, record["disk"])
+                require_prelaunch(domain, record)
+                observed = observe_smoke_graph(domain, record["disk"])
+                record["attempt"].update(status="paused-before-write", graph=observed)
+                save()
+                recheck()
+                # This HMP command's text output is not delivered over QMP on
+                # the observed QEMU. An empty reply proves no content at all.
                 result = qmp(domain, "human-monitor-command", {
-                    "command-line": f"qemu-io {observed['root_node']} \"read -P {pattern} 0 4096\"",
+                    "command-line": f"qemu-io {observed['root_node']} \"write -P {pattern} 0 4096\"",
                 })
-                require(isinstance(result, str) and "read 4096/4096 bytes" in result and "pattern verification failed" not in result,
-                        "QEMU did not read the known synthetic sector through the associated FD")
-                record["boots"].append(dict(number=boot + 1, missing_group_refused=True, graph=observed,
-                                            descriptor_identity=identity(os.fstat(descriptor)), synthetic_sector_verified=True))
+                require(isinstance(result, str), "Unexpected HMP write response type")
+                require_prelaunch(domain, record)
+                flushed = qmp(domain, "human-monitor-command", {
+                    "command-line": f"qemu-io {observed['root_node']} \"flush\"",
+                })
+                require(isinstance(flushed, str), "Unexpected HMP flush response type")
+                require(observe_smoke_graph(domain, record["disk"]) == observed, "Disposable graph changed during marker write")
+                record["attempt"].update(status="write-and-flush-requested", write_reply=result, flush_reply=flushed)
                 save()
                 quit_paused(domain, record)
+                recheck()
+                after = verify_smoke_sector(read_smoke_sector(domain, record, descriptor, recheck, directory),
+                                            pattern, (previous, pattern ^ 1))
                 inspect_image(record["disk"], descriptor)
-                if boot == 1:
+                record["attempt"].update(status="verified-after-exit", sector_after=after,
+                                         synthetic_sector_verified=True, qemu_exited=True)
+                record["boots"].append(record.pop("attempt"))
+                save()
+                previous = pattern
+                if boot == 2:
                     verify_smoke_domain(domain, record)
                     domain.undefine()
                     require(not any(item.UUIDString() == record["uuid"] for item in conn.listAllDomains(0)),
@@ -180,10 +262,13 @@ def fd_smoke(state, operation, report_dir, revision):
             os.close(descriptor)
 
 
-def retire_failed_smoke(state, source_run, expected_uuid, confirmed_xml, operation, report_dir):
-    """Retire only an unbooted, reconciled disposable definition; keep all evidence."""
+def retire_failed_smoke(state, source_run, expected_uuid, confirmed_xml, operation, report_dir, *,
+                        paused_prelaunch=False, confirmed_live_xml=None, confirmed_proof=None):
+    """Retire a reconciled disposable; stopping prelaunch QEMU needs separate exact evidence."""
     import libvirt
 
+    require(bool(confirmed_live_xml) == bool(confirmed_proof) == paused_prelaunch,
+            "Paused retirement requires its explicit option, live XML and reconciliation proof together")
     require(RUN_ID.fullmatch(source_run) and source_run != operation, "Select an earlier smoke operation")
     source_directory = state / "operations" / source_run
     private(source_directory, directory=True)
@@ -204,20 +289,47 @@ def retire_failed_smoke(state, source_run, expected_uuid, confirmed_xml, operati
             and record.get("boots") == [] and record.get("name") == "homelab-fd-smoke-" + token[:16]
             and record.get("fdgroup") == "smoke_" + token
             and record.get("source") == str(directory / "deliberately-absent.qcow2"),
-            "Disposable record does not match the confirmed unbooted fixture")
+            "Disposable record does not match the confirmed fixture without completed proof boots")
     disk = record["disk"]
     path = directory / "synthetic.qcow2"
     require(disk.get("path") == str(path) and disk.get("logical_bytes") == 16 * 1024**2
             and disk.get("serial") == "hfd-" + token[:16], "Unexpected disposable image record")
-    confirmed_xml = canonical(confirmed_xml)
-    require(confirmed_xml.is_relative_to(state / "reports") or confirmed_xml.is_relative_to(source_directory),
-            "Confirmed XML must be retained in private operator evidence")
-    expected_xml = read_bytes(confirmed_xml).decode()
+
+    def evidence(path):
+        path = canonical(path)
+        require(path.is_relative_to(state / "reports") or path.is_relative_to(source_directory),
+                "Confirmed evidence must be retained in private operator evidence")
+        return read_bytes(path)
+
+    expected_xml = evidence(confirmed_xml).decode()
     normalized_xml = ET.canonicalize(expected_xml, strip_text=True, rewrite_prefixes=True)
     proof_path = report_dir / "fd-smoke-retirement.json"
     proof = dict(source_operation=source_run, source_record=str(record_path), uuid=expected_uuid,
                  confirmed_xml=str(confirmed_xml), confirmed_xml_sha256=hashlib.sha256(expected_xml.encode()).hexdigest(),
-                 retained_image=disk, status="planned")
+                 retained_image=disk, status="planned", paused_prelaunch=paused_prelaunch)
+    retained = None
+    if paused_prelaunch:
+        require(canonical(confirmed_live_xml) != canonical(confirmed_xml), "Use separate inactive and live XML captures")
+        live_xml = evidence(confirmed_live_xml).decode()
+        normalized_live_xml = ET.canonicalize(live_xml, strip_text=True, rewrite_prefixes=True)
+        proof_bytes = evidence(confirmed_proof)
+        reconciled = json.loads(proof_bytes)
+        require(isinstance(reconciled, dict) and isinstance(reconciled.get("retained_fixture"), dict),
+                "Paused retirement requires a reconciliation object with its retained fixture")
+        retained = reconciled.get("retained_fixture", {})
+        require(source_operation.get("reconciled_at") and reconciled.get("operation_id") == source_run
+                and reconciled.get("revision") == record.get("revision") and record.get("revision")
+                and retained.get("uuid") == record["uuid"] and retained.get("name") == record["name"]
+                and retained.get("state") == [libvirt.VIR_DOMAIN_PAUSED, libvirt.VIR_DOMAIN_PAUSED_USER]
+                and retained.get("qmp_status") == dict(status="prelaunch", running=False)
+                and retained.get("autostart") == 0 and retained.get("managed_save") == 0
+                and retained.get("image_identity") == disk["file_identity"]
+                and retained.get("descriptive_path_absent") is True
+                and retained.get("recorded_completed_boots") == [],
+                "Paused retirement proof does not identify this reconciled prelaunch fixture")
+        proof.update(confirmed_live_xml=str(confirmed_live_xml),
+                     confirmed_live_xml_sha256=hashlib.sha256(live_xml.encode()).hexdigest(),
+                     confirmed_proof=str(confirmed_proof), confirmed_proof_sha256=hashlib.sha256(proof_bytes).hexdigest())
 
     with connection() as conn:
         matches = [domain for domain in conn.listAllDomains(0)
@@ -225,27 +337,56 @@ def retire_failed_smoke(state, source_run, expected_uuid, confirmed_xml, operati
         require(len(matches) == 1, "Disposable UUID/name is absent or collides; no retirement attempted")
         domain = matches[0]
 
-        def recheck():
+        def recheck_inactive_xml():
             verify_smoke_domain(domain, record)
-            require(not domain.isActive() and domain.state(0)[0] == libvirt.VIR_DOMAIN_SHUTOFF,
-                    "Disposable must remain shut off; retirement never stops a guest")
             current_xml = domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE)
             require(ET.canonicalize(current_xml, strip_text=True, rewrite_prefixes=True) == normalized_xml,
-                    "Disposable XML differs from the confirmed failure evidence")
+                    "Disposable inactive XML differs from the confirmed failure evidence")
             same_identity(path, disk["file_identity"])
 
-        recheck()
+        def recheck_shutoff():
+            recheck_inactive_xml()
+            require(not domain.isActive() and domain.state(0)[0] == libvirt.VIR_DOMAIN_SHUTOFF,
+                    "Disposable must remain shut off; default retirement never stops a guest")
+
+        def recheck_prelaunch():
+            recheck_inactive_xml()
+            status = require_prelaunch(domain, record)
+            current_live = domain.XMLDesc(0)
+            require(ET.canonicalize(current_live, strip_text=True, rewrite_prefixes=True) == normalized_live_xml,
+                    "Disposable live XML differs from the confirmed prelaunch evidence")
+            graph = observe_smoke_graph(domain, disk)
+            require(graph == retained.get("graph"), "Disposable descriptor graph differs from the confirmed evidence")
+            return dict(state=list(domain.state(0)), qmp_status=status, graph=graph,
+                        inactive_xml_sha256=proof["confirmed_xml_sha256"],
+                        live_xml_sha256=proof["confirmed_live_xml_sha256"], image_identity=disk["file_identity"])
+
+        if paused_prelaunch:
+            proof["before_quit"] = recheck_prelaunch()
+        else:
+            recheck_shutoff()
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             require(identity(os.fstat(descriptor)) == disk["file_identity"], "Disposable image changed while opening")
             proof["image_identity"] = identity(os.fstat(descriptor))
-            write_json(proof_path, proof)  # Durable intent precedes the only mutation.
-            recheck()
+            write_json(proof_path, proof)  # Exact evidence and intent precede either mutation.
+            if paused_prelaunch:
+                require(recheck_prelaunch() == proof["before_quit"], "Disposable changed before QMP quit")
+                require(identity(os.fstat(descriptor)) == disk["file_identity"], "Disposable descriptor changed before QMP quit")
+                quit_paused(domain, record)
+                proof.update(status="qemu-stopped", qemu_exited=True, state_after_quit=list(domain.state(0)))
+                write_json(proof_path, proof)
+            recheck_shutoff()  # Compare INACTIVE XML to its own capture, never the former live XML.
+            require(identity(os.fstat(descriptor)) == disk["file_identity"], "Retained disposable descriptor changed")
             domain.undefine()
             require(not any(item.UUIDString() == expected_uuid or item.name() == record["name"]
                             for item in conn.listAllDomains(0)), "Disposable definition remains after retirement")
             same_identity(path, disk["file_identity"])
             require(identity(os.fstat(descriptor)) == disk["file_identity"], "Retained disposable image changed")
+        except BaseException as error:
+            proof.update(status="needs-reconciliation", error=type(error).__name__ + ": " + str(error)[:2048])
+            write_json(proof_path, proof)
+            raise
         finally:
             os.close(descriptor)
     proof.update(status="verified", domain_removed=True, image_retained=True, original_evidence_retained=True)

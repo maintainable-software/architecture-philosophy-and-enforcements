@@ -8,7 +8,7 @@ Real descriptor handoff is a separate, explicitly journaled just lab-fd-smoke.
 
 import base64
 from copy import deepcopy
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -22,7 +22,10 @@ import xml.etree.ElementTree as ET
 from homelab_disk_state import identity, write_json
 from homelab_domain import domain_xml, exact_source, stop_gracefully, verify_domain_xml
 from homelab_fd import observe_descriptor_disk, start_from_descriptor
-from homelab_fd_smoke import require_missing_group_refusal, retire_failed_smoke, smoke_xml
+from homelab_fd_smoke import (
+    fd_smoke, observe_smoke_graph, read_smoke_sector, require_missing_group_refusal,
+    retire_failed_smoke, smoke_xml, verify_smoke_sector,
+)
 from homelab_installer_console import PREFIX, parse_identity, verify_identity
 from homelab_installer_ssh import trust_boot, verify_guest_disk
 from homelab_network import check_network_conflicts
@@ -228,6 +231,164 @@ class MissingGroupRefusalTests(unittest.TestCase):
                 require_missing_group_refusal(None, "smoke_fd292323232343238323232323232323")
 
 
+class SmokeSectorTests(unittest.TestCase):
+    def test_exact_sector_accepts_the_new_byte_and_rejects_previous_and_wrong_bytes(self):
+        first = verify_smoke_sector(b"\x5a" * 4096, 90, (0, 91))
+        second = verify_smoke_sector(b"\xa5" * 4096, 165, (90, 164))
+        self.assertEqual((first["bytes"], first["pattern"], first["rejected_patterns"]), (4096, 90, [0, 91]))
+        self.assertEqual((second["bytes"], second["pattern"], second["rejected_patterns"]), (4096, 165, [90, 164]))
+
+    def test_unchanged_wrong_partial_or_oversized_sector_never_passes(self):
+        for contents in (bytes(4096), b"\x5b" * 4096, b"\x5a" * 4095, b"\x5a" * 4097, b"\x5a" * 4095 + b"\x00"):
+            with self.subTest(length=len(contents), last=contents[-1]), self.assertRaisesRegex(RuntimeError, "exactly 4096 bytes of pattern 90"):
+                verify_smoke_sector(contents, 90, (0, 91))
+        with self.assertRaisesRegex(RuntimeError, "negative controls"):
+            verify_smoke_sector(b"\x5a" * 4096, 90, (90,))
+
+    def test_offline_capture_uses_held_input_and_owned_output_fds_and_compares_raw_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary, tempfile.TemporaryFile() as image:
+            directory = Path(temporary)
+            record = dict(source=str(directory / "absent"), disk=dict(file_identity=identity(os.fstat(image.fileno()))))
+            domain = Mock()
+            domain.isActive.return_value = False
+            recheck = Mock()
+
+            def decode(*args, descriptors):
+                self.assertEqual(args[:4], ("qemu-img", "dd", "-f", "qcow2"))
+                self.assertEqual(args[4], f"if=/proc/self/fd/{image.fileno()}")
+                output = int(args[5].rsplit("/", 1)[1])
+                self.assertEqual(descriptors, (image.fileno(), output))
+                self.assertEqual(args[6:], ("bs=4096", "count=1"))
+                self.assertEqual(os.fstat(output).st_mode & 0o777, 0o600)
+                os.pwrite(output, b"\x5a" * 4096, 0)
+                return "This diagnostic is not image content."
+
+            with patch("homelab_fd_smoke.command", side_effect=decode):
+                actual = read_smoke_sector(domain, record, image.fileno(), recheck, directory)
+            self.assertEqual(actual, b"\x5a" * 4096)
+            self.assertEqual(recheck.call_count, 2)
+
+    def test_active_disposable_refuses_offline_capture_before_any_image_command(self):
+        domain = Mock()
+        domain.isActive.return_value = True
+        with patch("homelab_fd_smoke.command") as command, self.assertRaisesRegex(RuntimeError, "inactive disposable"):
+            read_smoke_sector(domain, {}, -1, Mock(), Path("/unused"))
+        command.assert_not_called()
+
+    def test_disconnected_graph_or_unsafe_node_name_refuses_before_marker_command(self):
+        observed = dict(root_node="root", file_node="storage", filename="/dev/fdset/0")
+        nodes = [{"node-name": "root", "drv": "qcow2", "ro": False,
+                  "children": [{"child": "file", "node-name": "other-storage"}]},
+                 {"node-name": "storage", "drv": "file", "ro": False, "file": "/dev/fdset/0", "children": []}]
+        with patch("homelab_fd_smoke.observe_descriptor_disk", return_value=observed), \
+                patch("homelab_fd_smoke.qmp", return_value=nodes), self.assertRaisesRegex(RuntimeError, "connected standalone"):
+            observe_smoke_graph(Mock(), {})
+        with patch("homelab_fd_smoke.observe_descriptor_disk", return_value={**observed, "root_node": 'root "write"'}), \
+                patch("homelab_fd_smoke.qmp") as monitor, self.assertRaisesRegex(RuntimeError, "node name"):
+            observe_smoke_graph(Mock(), {})
+        monitor.assert_not_called()
+
+
+@contextmanager
+def simulated_smoke(markers):
+    """Fake process/monitor mechanics; marker outcomes remain explicit at each test."""
+    class MissingGroupError(Exception):
+        def get_error_code(self):
+            return 8
+
+        def get_error_message(self):
+            return f"invalid argument: file descriptor group '{guest['fdgroup']}' was not associated with the domain"
+
+    bindings = SimpleNamespace(libvirtError=MissingGroupError, VIR_ERR_INVALID_ARG=8, VIR_DOMAIN_START_PAUSED=1,
+                               VIR_DOMAIN_PAUSED=3, VIR_DOMAIN_PAUSED_USER=1, VIR_DOMAIN_SHUTOFF=5)
+    guest = dict(active=False, defined=False, associated=False, sector=bytes(4096), commands=[], connections=0)
+    domain = Mock()
+    domain.isPersistent.return_value = True
+    domain.autostart.return_value = False
+    domain.hasManagedSaveImage.return_value = False
+    domain.isActive.side_effect = lambda: guest["active"]
+    domain.state.side_effect = lambda flags: (3, 1) if guest["active"] else (5, 2)
+    domain.FDAssociate.side_effect = lambda *args: guest.update(associated=True)
+    domain.undefine.side_effect = lambda: guest.update(defined=False)
+
+    def define(xml):
+        root = ET.fromstring(xml)
+        domain.UUIDString.return_value = root.findtext("uuid")
+        domain.name.return_value = root.findtext("name")
+        domain.XMLDesc.return_value = xml
+        guest.update(defined=True, fdgroup=root.find("./devices/disk/source").get("fdgroup"))
+        return domain
+
+    def start(flags):
+        if not guest["associated"]:
+            raise MissingGroupError()
+        guest["active"] = True
+
+    domain.createWithFlags.side_effect = start
+    conn = Mock()
+    conn.defineXML.side_effect = define
+    conn.listAllDomains.side_effect = lambda flags: [domain] if guest["defined"] else []
+
+    @contextmanager
+    def connect():
+        guest.update(associated=False, connections=guest["connections"] + 1)
+        yield conn
+
+    outcomes = iter(markers)
+
+    def monitor(_domain, execute, arguments=None):
+        if execute == "query-status":
+            return dict(status="prelaunch", running=False)
+        if execute == "quit":
+            guest["active"] = False
+            return {}
+        if execute == "human-monitor-command":
+            command = arguments["command-line"]
+            guest["commands"].append(command)
+            if '"write ' in command:
+                guest["sector"] = bytes([next(outcomes)]) * 4096
+            return ""  # Observed QEMU behavior for correct and incorrect HMP IO.
+        raise AssertionError(execute)
+
+    def capture(*args):
+        if guest["active"]:
+            raise AssertionError("Offline capture attempted while QEMU was active")
+        return guest["sector"]
+
+    with patch.dict("sys.modules", libvirt=bindings), patch("homelab_fd_smoke.connection", side_effect=connect), \
+            patch("homelab_fd_smoke.command"), patch("homelab_fd_smoke.inspect_image"), \
+            patch("homelab_fd_smoke.observe_smoke_graph", return_value=dict(root_node="root")), \
+            patch("homelab_fd_smoke.qmp", side_effect=monitor), patch("homelab_fd_smoke.read_smoke_sector", side_effect=capture):
+        yield guest, domain
+
+
+class SmokeRoundTripTests(unittest.TestCase):
+    def test_two_fresh_connections_require_distinct_qemu_marker_transitions_despite_empty_hmp_replies(self):
+        with tempfile.TemporaryDirectory() as temporary, simulated_smoke((90, 165)) as (guest, domain):
+            result = fd_smoke(Path(temporary), "run-ABCDEFGHIJ", Path(temporary), "e" * 40)
+            record = json.loads(Path(result["evidence"]).read_text())
+            self.assertEqual(guest["connections"], 2)
+            self.assertEqual(guest["commands"], ['qemu-io root "write -P 90 0 4096"', 'qemu-io root "flush"',
+                                                 'qemu-io root "write -P 165 0 4096"', 'qemu-io root "flush"'])
+            self.assertEqual([boot["sector_before"]["pattern"] for boot in record["boots"]], [0, 90])
+            self.assertEqual([boot["sector_after"]["pattern"] for boot in record["boots"]], [90, 165])
+            self.assertTrue(all(boot["missing_group_refused"] and boot["qemu_exited"] for boot in record["boots"]))
+            self.assertFalse(Path(record["disk"]["path"]).exists())
+            domain.undefine.assert_called_once_with()
+
+    def test_empty_hmp_reply_cannot_hide_a_noop_wrong_write_or_stale_second_boot_marker(self):
+        for markers, completed in (((0,), 0), ((91,), 0), ((90, 90), 1)):
+            with self.subTest(markers=markers), tempfile.TemporaryDirectory() as temporary, simulated_smoke(markers) as (guest, domain):
+                with self.assertRaisesRegex(RuntimeError, "exactly 4096 bytes of pattern"):
+                    fd_smoke(Path(temporary), "run-ABCDEFGHIJ", Path(temporary), "e" * 40)
+                record = json.loads(next(Path(temporary).glob("fd-smoke-*/record.json")).read_text())
+                self.assertEqual(record["status"], "needs-reconciliation")
+                self.assertEqual(len(record["boots"]), completed)
+                self.assertTrue(Path(record["disk"]["path"]).exists())
+                self.assertFalse(guest["active"])
+                domain.undefine.assert_not_called()
+
+
 def retirement_fixture(state):
     source_run = "run-ABCDEFGHIJ"
     operation = "run-KLMNOPQRST"
@@ -238,14 +399,15 @@ def retirement_fixture(state):
     directory = source_directory / ("fd-smoke-" + token)
     for path in (state / "operations", source_directory, output, reports, directory):
         path.mkdir(mode=0o700)
-    record = dict(token=token, operation=source_run, uuid="bc58134c-c8bb-4fad-b677-5f3ec43c158b",
+    record = dict(token=token, operation=source_run, revision="e" * 40, uuid="bc58134c-c8bb-4fad-b677-5f3ec43c158b",
                   name="homelab-fd-smoke-" + token[:16], source=str(directory / "deliberately-absent.qcow2"),
                   fdgroup="smoke_" + token, status="needs-reconciliation", boots=[])
     path = directory / "synthetic.qcow2"
     path.touch(mode=0o600)
     record["disk"] = dict(path=str(path), file_identity=identity(path.stat()), logical_bytes=16 * 1024**2,
                           allocation_id="b4c4ff91-3185-4a0d-ae06-f623c0aae9f5", serial="hfd-" + token[:16])
-    write_json(source_directory / "record.json", dict(id=source_run, operation="lab-fd-smoke", status="incomplete"))
+    write_json(source_directory / "record.json", dict(id=source_run, operation="lab-fd-smoke", status="incomplete",
+                                                    reconciled_at="2026-12-02T13:47:26Z"))
     write_json(directory / "record.json", record)
     confirmed_xml = reports / "failed-domain.xml"
     confirmed_xml.touch(mode=0o600)
@@ -262,6 +424,31 @@ def retirement_fixture(state):
     conn = Mock()
     conn.listAllDomains.side_effect = [[domain], []]
     return record, domain, conn, (state, source_run, record["uuid"], confirmed_xml, operation, output)
+
+
+def paused_retirement_fixture(state):
+    record, domain, conn, arguments = retirement_fixture(state)
+    inactive_xml = arguments[3].read_text()
+    root = ET.fromstring(inactive_xml)
+    root.set("id", "7")
+    root.find("./devices/disk/source").set("index", "1")
+    live_xml = ET.tostring(root, encoding="unicode")
+    live_path = state / "reports/live-domain.xml"
+    live_path.touch(mode=0o600)
+    live_path.write_text(live_xml)
+    domain.isActive.return_value = True
+    domain.state.return_value = (3, 1)
+    domain.XMLDesc.side_effect = lambda flags: inactive_xml if flags == 2 or not domain.isActive() else live_xml
+    graph = dict(filename="/dev/fdset/0", fdset={"fdset-id": 0, "fds": [{"fd": 6, "opaque": "libvirt-1-storage0"}]},
+                 file_node="libvirt-1-storage", root_node="libvirt-1-format", logical_bytes=16777216,
+                 serial=record["disk"]["serial"], allocation_id=record["disk"]["allocation_id"])
+    retained = dict(uuid=record["uuid"], name=record["name"], state=[3, 1], autostart=0, managed_save=0,
+                    qmp_status=dict(status="prelaunch", running=False), graph=graph,
+                    image_identity=record["disk"]["file_identity"], descriptive_path_absent=True, recorded_completed_boots=[])
+    proof_path = state / "reports/reconciliation.json"
+    write_json(proof_path, dict(operation_id=record["operation"], revision=record["revision"], retained_fixture=retained))
+    options = dict(paused_prelaunch=True, confirmed_live_xml=live_path, confirmed_proof=proof_path)
+    return record, domain, conn, arguments, options, graph
 
 
 class SmokeRetirementTests(unittest.TestCase):
@@ -305,6 +492,139 @@ class SmokeRetirementTests(unittest.TestCase):
                         retire_failed_smoke(*arguments)
                 domain.undefine.assert_not_called()
                 domain.destroy.assert_not_called()
+
+
+class PausedSmokeRetirementTests(unittest.TestCase):
+    bindings = SimpleNamespace(libvirtError=RuntimeError, VIR_DOMAIN_SHUTOFF=5, VIR_DOMAIN_XML_INACTIVE=2,
+                               VIR_DOMAIN_PAUSED=3, VIR_DOMAIN_PAUSED_USER=1)
+
+    def test_partial_paused_options_refuse_before_connecting(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, _, arguments, options, _ = paused_retirement_fixture(Path(temporary))
+            for missing in ("paused_prelaunch", "confirmed_live_xml", "confirmed_proof"):
+                partial = {key: value for key, value in options.items() if key != missing}
+                with self.subTest(missing=missing), patch.dict("sys.modules", libvirt=self.bindings), \
+                        patch("homelab_fd_smoke.connection") as connect, self.assertRaisesRegex(RuntimeError, "together"):
+                    retire_failed_smoke(*arguments, **partial)
+                connect.assert_not_called()
+
+    def test_exact_prelaunch_disposable_is_journaled_before_quit_then_checked_again_before_undefine(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            record, domain, conn, arguments, options, graph = paused_retirement_fixture(Path(temporary))
+            original = Path(record["disk"]["path"]).with_name("record.json")
+            original_bytes = original.read_bytes()
+            calls = []
+
+            def monitor(_domain, execute):
+                calls.append(execute)
+                if execute == "query-status":
+                    return dict(status="prelaunch", running=False)
+                self.assertEqual(execute, "quit")
+                proof = json.loads((arguments[-1] / "fd-smoke-retirement.json").read_text())
+                self.assertEqual(proof["status"], "planned")
+                self.assertEqual(proof["uuid"], record["uuid"])
+                self.assertEqual(proof["before_quit"]["state"], [3, 1])
+                self.assertEqual(proof["before_quit"]["graph"], graph)
+                domain.isActive.return_value = False
+                domain.state.return_value = (5, 2)
+                return {}
+
+            with patch.dict("sys.modules", libvirt=self.bindings), \
+                    patch("homelab_fd_smoke.connection", return_value=nullcontext(conn)), \
+                    patch("homelab_fd_smoke.observe_smoke_graph", return_value=graph), \
+                    patch("homelab_fd_smoke.qmp", side_effect=monitor):
+                result = retire_failed_smoke(*arguments, **options)
+            self.assertEqual(calls.count("quit"), 1)
+            self.assertEqual(set(calls), {"query-status", "quit"})
+            domain.undefine.assert_called_once_with()
+            domain.destroy.assert_not_called()
+            domain.createWithFlags.assert_not_called()
+            self.assertEqual(original.read_bytes(), original_bytes)
+            self.assertTrue(Path(record["disk"]["path"]).exists())
+            proof = json.loads(Path(result["evidence"]).read_text())
+            self.assertEqual(proof["status"], "verified")
+            self.assertTrue(proof["qemu_exited"])
+            self.assertEqual(proof["state_after_quit"], [5, 2])
+
+    def test_changed_paused_fixture_or_wrong_evidence_refuses_before_quit(self):
+        for mismatch in ("running", "paused-reason", "qmp-status", "uuid", "name", "live-xml", "inactive-capture",
+                         "graph", "image", "autostart", "managed-save", "proof-uuid", "proof-inode", "proof-run"):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as temporary:
+                record, domain, conn, arguments, options, graph = paused_retirement_fixture(Path(temporary))
+                status = dict(status="prelaunch", running=False)
+                if mismatch == "running":
+                    domain.state.return_value = (1, 1)
+                elif mismatch == "paused-reason":
+                    domain.state.return_value = (3, 2)
+                elif mismatch == "qmp-status":
+                    status = dict(status="paused", running=False)
+                elif mismatch == "uuid":
+                    domain.UUIDString.return_value = "44444444-4444-4444-8444-444444444444"
+                elif mismatch == "name":
+                    domain.name.return_value = "production-guest"
+                elif mismatch == "live-xml":
+                    inactive = arguments[3].read_text()
+                    root = ET.fromstring(options["confirmed_live_xml"].read_text())
+                    ET.SubElement(root.find("devices"), "channel", type="unix")
+                    domain.XMLDesc.side_effect = lambda flags: inactive if flags == 2 else ET.tostring(root, encoding="unicode")
+                elif mismatch == "inactive-capture":
+                    arguments = (*arguments[:3], options["confirmed_live_xml"], *arguments[4:])
+                elif mismatch == "graph":
+                    graph = {**graph, "root_node": "another-format-node"}
+                elif mismatch == "image":
+                    path = Path(record["disk"]["path"])
+                    path.rename(path.with_suffix(".retained"))
+                    path.touch(mode=0o600)
+                elif mismatch == "autostart":
+                    domain.autostart.return_value = True
+                elif mismatch == "managed-save":
+                    domain.hasManagedSaveImage.return_value = True
+                else:
+                    proof = json.loads(options["confirmed_proof"].read_text())
+                    if mismatch == "proof-uuid":
+                        proof["retained_fixture"]["uuid"] = "44444444-4444-4444-8444-444444444444"
+                    elif mismatch == "proof-inode":
+                        proof["retained_fixture"]["image_identity"]["inode"] += 1
+                    else:
+                        proof["operation_id"] = "run-UVWXYZabcd"
+                    write_json(options["confirmed_proof"], proof)
+                with patch.dict("sys.modules", libvirt=self.bindings), \
+                        patch("homelab_fd_smoke.connection", return_value=nullcontext(conn)), \
+                        patch("homelab_fd_smoke.observe_smoke_graph", return_value=graph), \
+                        patch("homelab_fd_smoke.qmp", return_value=status) as monitor:
+                    with self.assertRaises(RuntimeError):
+                        retire_failed_smoke(*arguments, **options)
+                self.assertNotIn("quit", [call.args[1] for call in monitor.call_args_list])
+                domain.undefine.assert_not_called()
+                domain.destroy.assert_not_called()
+
+    def test_inactive_xml_drift_after_quit_retains_definition_and_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            record, domain, conn, arguments, options, graph = paused_retirement_fixture(Path(temporary))
+
+            def monitor(_domain, execute):
+                if execute == "query-status":
+                    return dict(status="prelaunch", running=False)
+                self.assertEqual(execute, "quit")
+                domain.isActive.return_value = False
+                domain.state.return_value = (5, 2)
+                root = ET.fromstring(arguments[3].read_text())
+                ET.SubElement(root.find("devices"), "channel", type="unix")
+                domain.XMLDesc.side_effect = None
+                domain.XMLDesc.return_value = ET.tostring(root, encoding="unicode")
+                return {}
+
+            with patch.dict("sys.modules", libvirt=self.bindings), \
+                    patch("homelab_fd_smoke.connection", return_value=nullcontext(conn)), \
+                    patch("homelab_fd_smoke.observe_smoke_graph", return_value=graph), \
+                    patch("homelab_fd_smoke.qmp", side_effect=monitor):
+                with self.assertRaisesRegex(RuntimeError, "inactive XML"):
+                    retire_failed_smoke(*arguments, **options)
+            domain.undefine.assert_not_called()
+            self.assertTrue(Path(record["disk"]["path"]).exists())
+            proof = json.loads((arguments[-1] / "fd-smoke-retirement.json").read_text())
+            self.assertEqual(proof["status"], "needs-reconciliation")
+            self.assertTrue(proof["qemu_exited"])
 
 
 class GuestDiskTests(unittest.TestCase):

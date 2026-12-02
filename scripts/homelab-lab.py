@@ -40,9 +40,12 @@ Run inside the pinned nix develop shell (Python now includes libvirt-python):
   just lab-status                    read-only ownership/runtime observation
   just lab-down                      graceful ACPI shutdown, preserving state
 Direct entry: bash scripts/homelab-lab.sh ACTION [OPTIONS]
-Retire a reconciled, unbooted disposable definition after inspecting its evidence:
+Retire a reconciled disposable definition after inspecting its evidence:
   bash scripts/homelab-lab.sh fd-smoke-retire --from-run RUN_ID \\
     --expect-uuid UUID --confirmed-xml /absolute/private/evidence/domain.xml
+For an explicitly confirmed paused/prelaunch fixture, also provide:
+    --paused-prelaunch --confirmed-live-xml /absolute/private/evidence/live.xml \\
+    --confirmed-proof /absolute/private/evidence/reconciliation.json
 
 This is the bounded installer increment. Both installers ready means DHCP/DNS,
 console-derived per-boot host trust, strict operator-key SSH and exact blank
@@ -71,7 +74,11 @@ resolver, permissions, service or firewall configuration is edited by this CLI.
 fd-smoke owns a 16 MiB sparse synthetic image under its private operation run,
 not an enrolled root. It tests missing-group refusal on two fresh connections,
 paused startup through the production bridge, /dev/fdset and live file-node
-observations plus a known synthetic sector read. No guest instruction executes.
+observations and a QEMU marker write on each cold boot (zero -> 0x5A -> 0xA5).
+After flush/quit, qemu-img decodes exactly 4096 bytes through the original held
+image FD into a private capture FD; Python checks the new pattern and rejects
+the previous and wrong patterns. Empty HMP output never counts as content proof.
+No guest instruction executes and no enrolled image receives a marker write.
 Successful cleanup uses QMP quit for the paused disposable process, undefines only
 its exact owned UUID, and removes only its owned image. This is not guest ACPI
 evidence. The proof and failure resources stay beneath operations/RUN_ID/.
@@ -79,12 +86,18 @@ Its normal entry is supervised by a 240-second timeout (then a five-second kill
 grace); timeout retains recorded resources for reconciliation.
 
 fd-smoke-retire accepts only an earlier lab-fd-smoke run reconciled incomplete,
-one recorded unbooted fixture, its confirmed UUID and a private XML snapshot under
-that run or operator reports. It requires the exact inactive owned domain XML,
-no name/UUID collision, and the same private image inode before undefining. It
-never starts/stops a domain or removes an image. The original synthetic image,
-record and failure evidence remain in place; a new journaled run retains the
-retirement proof. A mismatch refuses before mutation. It is not a smoke pass.
+one recorded fixture without completed proof boots, its confirmed UUID and a
+private XML snapshot under that run or operator reports. It requires the exact
+inactive owned domain XML, no name/UUID collision, and the same image inode. It
+refuses every active domain by default. Explicit --paused-prelaunch additionally
+requires separate exact inactive/live XML captures and --confirmed-proof naming
+the reconciled fixture, paused/user state, QMP prelaunch status, descriptor graph
+and image inode. It journals freshly matching evidence before QMP quit, rechecks
+shutoff state and the original inactive XML before undefining, and never writes
+a marker during recovery. It never starts a guest or removes an image. The
+original synthetic image, record and failure evidence remain in place; a new
+journaled run retains the retirement proof. A mismatch refuses before mutation.
+It is not a smoke pass.
 
 up/down/fd-smoke/fd-smoke-retire acquire homelab-operation.sh once. Any failure retains partial
 owned state and writes bounded private evidence in that run. Before retry:
@@ -252,8 +265,9 @@ def run_operation(state, args):
             message = "Disposable descriptor-only startup passed twice; no enrolled disks opened."
         elif args.action == "fd-smoke-retire":
             report["proof"] = retire_failed_smoke(state, args.from_run, args.expect_uuid, args.confirmed_xml,
-                                                  operation, observation.parent)
-            message = "Confirmed inactive disposable definition retired; original synthetic image and evidence retained."
+                                                  operation, observation.parent, paused_prelaunch=args.paused_prelaunch,
+                                                  confirmed_live_xml=args.confirmed_live_xml, confirmed_proof=args.confirmed_proof)
+            message = "Confirmed disposable definition retired; original synthetic image and evidence retained."
         elif args.action == "up":
             message = installers_up(state, args, operation, revision, report, save, observation.parent)
         else:
@@ -278,6 +292,9 @@ def main():
     parser.add_argument("--from-run", help="original reconciled smoke run for fd-smoke-retire")
     parser.add_argument("--expect-uuid", help="confirmed disposable UUID for fd-smoke-retire")
     parser.add_argument("--confirmed-xml", type=Path, help="private confirmed inactive XML for fd-smoke-retire")
+    parser.add_argument("--paused-prelaunch", action="store_true", help="explicitly retire only the proven paused/prelaunch disposable")
+    parser.add_argument("--confirmed-live-xml", type=Path, help="separate private live XML for paused retirement")
+    parser.add_argument("--confirmed-proof", type=Path, help="private reconciliation proof for paused retirement")
     args = parser.parse_args()
     require(not args.installers_only or args.action == "up", "--installers-only belongs to up")
     require(args.action != "up" or args.installers_only,
@@ -285,6 +302,9 @@ def main():
     retirement = (args.from_run, args.expect_uuid, args.confirmed_xml)
     require(all(retirement) if args.action == "fd-smoke-retire" else not any(retirement),
             "fd-smoke-retire requires --from-run, --expect-uuid and --confirmed-xml; other actions do not accept them")
+    paused_retirement = (args.paused_prelaunch, args.confirmed_live_xml, args.confirmed_proof)
+    require(not any(paused_retirement) or (args.action == "fd-smoke-retire" and all(paused_retirement)),
+            "--paused-prelaunch, --confirmed-live-xml and --confirmed-proof belong together to fd-smoke-retire")
     os.umask(0o077)
     state = state_directory()
     if args.action == "status":
@@ -301,6 +321,8 @@ def main():
     intent = f"Lab {args.action}; installers-only={args.installers_only}; revision {revision}; owned record {state / 'lab/record.json'}"
     if args.action == "fd-smoke-retire":
         intent += f"; original run {args.from_run}; confirmed disposable UUID {args.expect_uuid}; XML {args.confirmed_xml}"
+        if args.paused_prelaunch:
+            intent += f"; paused/prelaunch recovery; live XML {args.confirmed_live_xml}; reconciliation proof {args.confirmed_proof}"
     child = ["python3", "-B", str(Path(__file__).resolve()), *sys.argv[1:]]
     if args.action in ("fd-smoke", "fd-smoke-retire"):
         child = ["timeout", "--signal=TERM", "--kill-after=5s", "240s", *child]
