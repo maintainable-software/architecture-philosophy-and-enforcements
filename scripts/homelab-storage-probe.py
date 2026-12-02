@@ -1,6 +1,7 @@
 """Journal-owned, synthetic storage proof. Never operates on a host block device."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -8,8 +9,11 @@ from pathlib import Path
 import pwd
 import re
 import signal
+import socket
 import stat
+import struct
 import subprocess
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -19,6 +23,7 @@ REPO = Path(__file__).resolve().parent.parent
 VIRSH = ("virsh", "--connect", "qemu:///system")
 SIZE = 256 * 1024**2
 LOG_LIMIT = 1024**2
+EVENT_LOG_LIMIT = 16384
 OWNER_NS = "urn:nixos-homelab:storage-probe"
 CHECKS = (
     "mount-recheck", "private-modes-before", "private-modes-after", "offline-open-before", "exclusive-lock",
@@ -76,6 +81,7 @@ class Probe:
         self.disk = self.disk_dir / "disk.qcow2"
         self.resources = []
         self.domains = []
+        self.console_directory = None
         self.data = dict(
             operation_id=self.run_id, revision=args.revision, status="running",
             worktree=args.worktree, token=self.token, serial=self.serial,
@@ -207,7 +213,145 @@ class Probe:
             raise RuntimeError(f"Open failed without a lock-specific refusal: {output[-4096:]}")
         return dict(returncode=result.returncode, refusal=output[-4096:])
 
-    def domain(self, purpose, disk, artifact=None, uid=None, gid=None):
+    def private_capture_resource(self, item, mode):
+        identity = self.same_file(item)
+        if (identity["uid"] != os.geteuid() or identity["gid"] != os.getegid()
+                or identity["mode"] != mode):
+            raise RuntimeError("Serial capture resource lost its private operator ownership or mode.")
+        return identity
+
+    @contextmanager
+    def serial_capture(self, phase):
+        # A short, private transport path also works with a long XDG_STATE_HOME.
+        # Only the socket lives here; the image stays on the selected volume.
+        if self.console_directory is None:
+            directory = Path(tempfile.mkdtemp(prefix="homelab-probe-", dir="/tmp"))
+            self.console_directory = self.own(directory)
+        self.private_capture_resource(self.console_directory, 0o700)
+        path = Path(self.console_directory["path"]) / f"{phase}.sock"
+        if len(os.fsencode(path)) > 107:
+            raise RuntimeError("Private serial socket exceeds the UNIX pathname limit.")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(path))
+            resource = self.own(path)
+            self.same_file(resource)
+            path.chmod(0o600)
+            resource["identity"] = self.private_capture_resource(resource, 0o600)
+            self.save()
+            listener.listen(1)
+            listener.settimeout(10)
+            log = self.report_dir / f"{phase}.serial.log"
+            descriptor = os.open(log, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(descriptor, "w+b", buffering=0) as stream:
+                log_resource = dict(path=str(log), identity=file_identity(log))
+                self.private_capture_resource(log_resource, 0o600)
+                yield listener, stream, resource, log_resource
+
+    def drain_serial(self, item, peer, stream, event_stream, deadline):
+        received, eof, alive = 0, False, True
+        next_poll = time.monotonic()
+        while alive or not eof:
+            now = time.monotonic()
+            if now >= deadline:
+                raise RuntimeError("Guest exceeded the shutdown / serial EOF deadline.")
+            if os.fstat(event_stream.fileno()).st_size > EVENT_LOG_LIMIT:
+                raise RuntimeError("QEMU shutdown observer exceeded its output bound.")
+            if alive and now >= next_poll:
+                alive = self.live_domain(item) is not None
+                next_poll = time.monotonic() + 0.25
+                if not alive:
+                    # Preserve buffered proof after libvirt removes the domain,
+                    # but never wait indefinitely for a missing socket EOF.
+                    deadline = min(deadline, time.monotonic() + 5)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                continue
+            if eof:
+                time.sleep(min(0.25, remaining))
+                continue
+            peer.settimeout(min(0.25, remaining))
+            try:
+                chunk = peer.recv(min(65536, LOG_LIMIT - received + 1))
+            except socket.timeout:
+                continue
+            if not chunk:
+                eof = True
+                continue
+            retained = chunk[:LOG_LIMIT - received]
+            stream.write(retained)
+            received += len(retained)
+            if len(retained) != len(chunk):
+                raise RuntimeError("Guest exceeded the 1 MiB serial output bound.")
+        os.fsync(stream.fileno())
+        item["serial_capture"] = dict(bytes=received, eof=True)
+        self.save()
+
+    @contextmanager
+    def shutdown_observer(self, item):
+        log = self.report_dir / f"{item['purpose']}.shutdown.log"
+        descriptor = os.open(log, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "w+b", buffering=0) as stream:
+            resource = dict(path=str(log), identity=file_identity(log))
+            self.private_capture_resource(resource, 0o600)
+            observer = subprocess.Popen(
+                [*VIRSH, "qemu-monitor-event", "--domain", item["uuid"],
+                 "--event", "SHUTDOWN", "--timeout", "150"],
+                stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+                env={**os.environ, "LC_ALL": "C"}, pass_fds=(9,),
+            )
+            item["shutdown_observer"] = dict(pid=observer.pid, log=str(log),
+                                              log_identity=resource["identity"])
+            try:
+                self.save()
+                yield observer, stream
+            finally:
+                if observer.poll() is None:
+                    observer.terminate()
+                    try:
+                        observer.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        observer.kill()
+                        observer.wait(timeout=5)
+                if os.fstat(stream.fileno()).st_size > EVENT_LOG_LIMIT:
+                    stream.truncate(EVENT_LOG_LIMIT)
+                os.fsync(stream.fileno())
+                self.private_capture_resource(resource, 0o600)
+                item["shutdown_observer"]["returncode"] = observer.returncode
+                self.save()
+
+    def guest_shutdown(self, item, observer, stream, deadline):
+        # virsh has no subscription acknowledgement. A missing event cannot be
+        # replaced by domain disappearance, a serial message, or cleanup.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Guest shutdown evidence exceeded the 150 second bound.")
+        try:
+            observer.wait(timeout=min(5, remaining))
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError("QEMU guest-shutdown event was not observed.") from error
+        if observer.returncode:
+            raise RuntimeError("QEMU shutdown observer failed; inspect its private log.")
+        stream.seek(0)
+        output = stream.read(EVENT_LOG_LIMIT + 1)
+        if len(output) > EVENT_LOG_LIMIT:
+            raise RuntimeError("QEMU shutdown observer exceeded its output bound.")
+        events = re.findall(
+            rf"^event SHUTDOWN at [0-9]+\.[0-9]{{6}} for domain '{re.escape(item['name'])}': (.+)$",
+            output.decode(errors="replace"), re.MULTILINE,
+        )
+        if len(events) != 1:
+            raise RuntimeError("Expected exactly one QEMU shutdown event for the owned domain.")
+        event = json.loads(events[0])
+        if not isinstance(event, dict):
+            raise RuntimeError("QEMU shutdown event did not contain an object.")
+        item["shutdown_event"] = event
+        self.save()
+        if event.get("guest") is not True or event.get("reason") != "guest-shutdown":
+            raise Failed("QEMU stopped without a guest-requested poweroff.")
+        item["shutdown_observed"] = True
+        self.save()
+
+    def domain(self, purpose, disk, artifact=None, uid=None, gid=None, capture=None):
         item = dict(uuid=str(uuid.uuid4()), name=f"homelab-probe-{self.token[:16]}-{purpose}",
                     disk=str(disk), purpose=purpose)
         root = ET.Element("domain", type="kvm")
@@ -226,6 +370,7 @@ class Probe:
                 f"console=ttyS0,115200 panic=1 quiet rdinit=/init probe.phase={purpose} "
                 f"probe.serial={self.serial} probe.marker={self.token}"
             )
+        ET.SubElement(ET.SubElement(root, "features"), "acpi")
         for event in ("on_poweroff", "on_reboot", "on_crash"):
             ET.SubElement(root, event).text = "destroy"
         if uid is not None:
@@ -243,13 +388,16 @@ class Probe:
             ET.SubElement(image, "readonly")
         ET.SubElement(devices, "memballoon", model="none")
         if artifact:
-            log = self.report_dir / f"{purpose}.serial.log"
-            log.touch(mode=0o600, exist_ok=False)
-            serial = ET.SubElement(devices, "serial", type="file")
-            source = ET.SubElement(serial, "source", path=str(log), append="off")
+            socket_resource, log_resource = capture
+            # Connect mode avoids libvirt's file helper, which force-owns file
+            # chardev logs even when their DAC source label has relabel=no.
+            serial = ET.SubElement(devices, "serial", type="unix")
+            source = ET.SubElement(serial, "source", mode="connect", path=socket_resource["path"])
             ET.SubElement(source, "seclabel", model="dac", relabel="no")
             ET.SubElement(serial, "target", port="0")
-            item["serial_log"] = str(log)
+            item["serial_socket"] = socket_resource["path"]
+            item["serial_log"] = log_resource["path"]
+            item["serial_log_identity"] = log_resource["identity"]
         xml = self.report_dir / f"{purpose}.xml"
         xml.write_text(ET.tostring(root, encoding="unicode"))
         item["xml"] = str(xml)
@@ -261,7 +409,13 @@ class Probe:
         listed = command(*VIRSH, "list", "--all", "--uuid").stdout.split()
         if item["uuid"] not in listed:
             return None
-        root = ET.fromstring(command(*VIRSH, "dumpxml", item["uuid"]).stdout)
+        result = command(*VIRSH, "dumpxml", item["uuid"], check=False)
+        if result.returncode:
+            # A transient guest can power off between list and dumpxml.
+            if item["uuid"] not in command(*VIRSH, "list", "--all", "--uuid").stdout.split():
+                return None
+            raise RuntimeError(f"Cannot inspect disposable domain: {result.stderr[-4096:]}")
+        root = ET.fromstring(result.stdout)
         owner = root.find(f"./metadata/{{{OWNER_NS}}}probe")
         disks = [node.get("file") for node in root.findall("./devices/disk/source")]
         if (root.findtext("uuid") != item["uuid"] or root.findtext("name") != item["name"]
@@ -269,6 +423,13 @@ class Probe:
                 or owner.get("run") != self.run_id or disks != [item["disk"]]
                 or root.findall("./devices/interface") or root.findall("./devices/filesystem")):
             raise RuntimeError("Domain ownership or isolation changed; refusing to operate on it.")
+        if "serial_socket" in item:
+            serials = root.findall("./devices/serial")
+            source = serials[0].find("source") if len(serials) == 1 else None
+            if (source is None or serials[0].get("type") != "unix"
+                    or source.get("mode") != "connect" or source.get("path") != item["serial_socket"]
+                    or root.find("./features/acpi") is None):
+                raise RuntimeError("Domain poweroff or serial capture configuration changed.")
         return root
 
     def process_identity(self, item):
@@ -313,45 +474,57 @@ class Probe:
     def boot(self, phase, artifact):
         self.recheck_mount()
         self.same_file(self.disk_resource)
-        item = self.domain(phase, self.disk, artifact)
-        log = Path(item["serial_log"])
-        try:
-            command(*VIRSH, "create", item["xml"], "--paused")
-            self.process_identity(item)
-            if phase == "write":
-                self.check("exclusive-lock", self.live_lock)
-            command(*VIRSH, "resume", item["uuid"])
-            deadline = time.monotonic() + 150
-            while self.live_domain(item) is not None:
-                if log.stat().st_size > LOG_LIMIT or time.monotonic() >= deadline:
-                    raise RuntimeError("Guest exceeded the 150 second / 1 MiB serial output bound.")
-                time.sleep(0.25)
-            output = log.read_text(errors="replace")[:LOG_LIMIT]
-            item["shutdown_observed"] = True
-            if "HOMELAB_PROBE FAIL " in output:
-                raise Failed("Guest rejected a fixture check; inspect the bounded serial log.")
-            expected_hash = hashlib.sha256(bytes([0xA5]) * (16 * 1024**2)).hexdigest()
-            proof = re.search(
-                rf"^HOMELAB_PROBE PASS phase={phase} marker={self.token} "
-                rf"sha256={expected_hash} boot_id=([0-9a-f-]{{36}})\r?$", output, re.MULTILINE,
-            )
-            if not proof:
-                raise RuntimeError("Guest shut down without the expected persistence proof.")
-            boot_id = str(uuid.UUID(proof[1]))
-            identity = (f"HOMELAB_PROBE identity phase={phase} serial={self.serial} "
-                        f"sectors=524288 boot_id={boot_id}")
-            if identity not in output or (phase == "write" and
-                    f"HOMELAB_PROBE blank serial={self.serial} bytes={SIZE}" not in output):
-                raise Failed("Guest did not prove the expected disk identity, size and blank state.")
-            return dict(boot_id=boot_id, marker=self.token, payload_sha256=expected_hash,
-                        domain_uuid=item["uuid"], serial_log=str(log))
-        finally:
-            self.stop(item)
-            # The guest contains only synthetic data. Bound retained diagnostic
-            # output even after a broken guest floods its serial port.
-            if log.stat().st_size > LOG_LIMIT:
-                with log.open("r+b") as stream:
-                    stream.truncate(LOG_LIMIT)
+        with self.serial_capture(phase) as (listener, stream, socket_resource, log_resource):
+            item = self.domain(phase, self.disk, artifact, capture=(socket_resource, log_resource))
+            try:
+                command(*VIRSH, "create", item["xml"], "--paused")
+                actual = self.process_identity(item)
+                peer, _address = listener.accept()
+                with peer:
+                    pid, uid, gid = struct.unpack(
+                        "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")),
+                    )
+                    item["serial_peer"] = dict(pid=pid, uid=uid, gid=gid)
+                    self.save()
+                    if (pid != actual["pid"] or uid != int(actual["uid"][1])
+                            or gid != int(actual["gid"][1])):
+                        raise RuntimeError("Serial client is not the observed QEMU process.")
+                    self.private_capture_resource(socket_resource, 0o600)
+                    if phase == "write":
+                        self.check("exclusive-lock", self.live_lock)
+                    deadline = time.monotonic() + 150
+                    with self.shutdown_observer(item) as (observer, event_stream):
+                        command(*VIRSH, "resume", item["uuid"])
+                        self.drain_serial(item, peer, stream, event_stream, deadline)
+                        self.guest_shutdown(item, observer, event_stream, deadline)
+                    self.private_capture_resource(self.console_directory, 0o700)
+                    self.private_capture_resource(socket_resource, 0o600)
+                    item["serial_log_final_identity"] = self.private_capture_resource(log_resource, 0o600)
+                    stream.seek(0)
+                    output = stream.read(LOG_LIMIT).decode(errors="replace")
+                    return self.guest_proof(item, phase, output)
+            finally:
+                # This cleanup cannot satisfy guest_shutdown or the proof checks.
+                self.stop(item)
+
+    def guest_proof(self, item, phase, output):
+        if "HOMELAB_PROBE FAIL " in output:
+            raise Failed("Guest rejected a fixture check; inspect the bounded serial log.")
+        expected_hash = hashlib.sha256(bytes([0xA5]) * (16 * 1024**2)).hexdigest()
+        proof = re.search(
+            rf"^HOMELAB_PROBE PASS phase={phase} marker={self.token} "
+            rf"sha256={expected_hash} boot_id=([0-9a-f-]{{36}})\r?$", output, re.MULTILINE,
+        )
+        if not proof:
+            raise RuntimeError("Guest shut down without the expected persistence proof.")
+        boot_id = str(uuid.UUID(proof[1]))
+        identity = (f"HOMELAB_PROBE identity phase={phase} serial={self.serial} "
+                    f"sectors=524288 boot_id={boot_id}")
+        if identity not in output or (phase == "write" and
+                f"HOMELAB_PROBE blank serial={self.serial} bytes={SIZE}" not in output):
+            raise Failed("Guest did not prove the expected disk identity, size and blank state.")
+        return dict(boot_id=boot_id, marker=self.token, payload_sha256=expected_hash,
+                    domain_uuid=item["uuid"], serial_log=item["serial_log"])
 
     def cold_boots(self, written, verified):
         if not written or not verified:
@@ -446,7 +619,7 @@ class Probe:
                 identity = self.same_file(item)
                 if identity["kind"] == stat.S_IFDIR:
                     path.rmdir()
-                elif identity["kind"] == stat.S_IFREG:
+                elif identity["kind"] in (stat.S_IFREG, stat.S_IFSOCK):
                     path.unlink()
                 else:
                     raise RuntimeError("Unexpected resource type; refusing cleanup.")
