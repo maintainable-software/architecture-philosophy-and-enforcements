@@ -57,6 +57,11 @@
           [ enrollment.ssh.operator enrollment.ssh.deployment ];
         modules = [ ./infra/lab/installer.nix ];
       };
+      mkOSRunner = { target ? self, descriptor ? null }: import ./infra/os-runner.nix {
+        inherit pkgs target descriptor;
+        commandSource = self;
+        commandRevision = revision;
+      };
     in
     {
       nixosConfigurations = {
@@ -71,6 +76,7 @@
       lib.mkGuardedDisko = { descriptor }: import ./infra/lab/guarded-disko.nix {
         inherit pkgs disko enrollment inventory revision descriptor;
       };
+      lib.mkOSRunner = mkOSRunner;
 
       checks.${system}.nested-kvm = import ./infra/tests/nested-kvm.nix { inherit pkgs; };
 
@@ -82,6 +88,7 @@
         lab-firmware = pkgs.OVMF.fd;
         builder-system = builder.config.system.build.toplevel;
         lab-system = lab.config.system.build.toplevel;
+        homelab-os = mkOSRunner { };
       };
 
       devShells.${system}.default = pkgs.mkShellNoCC {

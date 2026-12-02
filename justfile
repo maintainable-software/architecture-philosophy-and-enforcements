@@ -29,6 +29,14 @@ lab-status *args:
 lab-fd-smoke *args:
     @bash scripts/homelab-lab.sh fd-smoke "$@"
 
+# Builder-led first app installation; --check-trust ends before private relay/disko.
+provision target revision *args:
+    @bash scripts/homelab-provision.sh "$@"
+
+# Builder-native exact OS switch/reboot; workstation mode transfers and dispatches.
+deploy target revision:
+    @bash scripts/homelab-deploy.sh "$@"
+
 # Receive an exact public Git commit in the installed builder's own filesystem.
 builder-release target revision:
     @bash scripts/homelab-builder.sh release "$@"

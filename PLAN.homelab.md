@@ -173,6 +173,71 @@ After an interruption, inspect the run ID, intent and local lock. A held lock in
 | `just backup lab` · `just restore lab REV SNAPSHOT` · `just test-recovery lab REV SNAPSHOT` | Backup returns a snapshot ID. Restore installs the named compatible release and restores the snapshot onto a prepared blank replacement. The recovery drill composes blank-disk preparation, restore, verification and handback to the original guest. |
 | `just rollback lab REV` | Select a retained compatible release, perform a system rollback, and verify the result. Report when data recovery is required. |
 
+### OS-only app commands for milestone 2
+
+The M2 candidate adds the following normal paths. Its presence does not imply
+runtime acceptance; use the checkpoint's tested revision and evidence.
+
+```sh
+just provision lab "$A" --check-trust
+just provision lab "$A"
+just deploy lab "$B"
+just deploy lab "$B"
+```
+
+`--check-trust` runs the real incorrect installer-pin refusal on the builder
+and reaches the same authenticated UNIX-forward identity/blank-disk gate as
+installation. It then exits without receiving either app private identity or
+starting disko. Its report records the operation, descriptor digest, exact
+artifacts and unchanged live disk attachment. The public descriptor comes from
+the workstation's trusted console. Installer trust and installed-host trust
+remain separate.
+
+Provision transfers exact public command/target commits and builds the app
+system, guarded disko and credentialed runner on the builder as ordinary
+`build`. The workstation independently evaluates the selected immutable runner
+path. Only that Nix-store code runs as `deploy`; it verifies the public checkout
+against its immutable source before reading the builder's SOPS deployment key.
+It requests the app host/age files only after the authenticated readiness gate.
+The two bounded files travel over pinned builder SSH into a supervised private
+`/run` directory. Before disko, the builder waits for acknowledgement that the
+workstation persisted the exact installation intent. One workstation journal
+covers this first install and its owned disk-only libvirt handoff.
+
+The fixed transient builder unit `homelab-os-app.service` serializes credentialed
+operations, kills all children when the service ends, and removes its private
+runtime directory even after the main process is killed. A disconnect can leave
+remote work running until it finishes or reaches the bounded timeout. Inspect
+that unit, `/var/lib/homelab/deploy/os/target.json` and the operation evidence
+before reconciling the workstation journal. A consumed app install is never
+formatted again. After the original journal is reconciled incomplete,
+`just provision lab "$A" --recover-mounted` can prove the original quiescent
+mounted system and consumed guard intent, then continue disk-only handoff. A
+verified or already booted first installation resumes its remaining verification.
+
+After initial provisioning, installed operator SSH can run the trusted native
+command from `/var/lib/homelab/commands` with `just deploy lab "$B"`, or use
+`just --justfile /var/lib/homelab/commands/justfile deploy lab "$B"` from any
+directory. Deliver B first with `just builder-release lab "$B"`; the workstation
+`just deploy` wrapper composes that delivery automatically. Native deployment
+uses the builder's local public bundle, a fresh private Git configuration,
+immutable runner, store and SOPS credential. It needs no workstation checkout,
+agent, host mount or libvirt access. It scopes `--no-check-sigs` to the strict
+`ssh-ng` copy to the app's Nix-trusted deploy account; global `require-sigs`
+remains true. The root-owned activation helper checks the explicit system and
+revision, and the runner verifies current/profile paths, rebooted generation,
+fresh boot ID and the original disk/marker. An already-current repeat verifies
+without recreating the marker. Incomplete deployment retains its explicit
+candidate; a different candidate is refused until the outcome is reconciled.
+
+Builder reports are under `/var/lib/homelab/deploy/os/operations/RUN_ID/` and
+native operator build/source evidence is under `/home/operator/.homelab-os/`.
+Workstation dispatch copies only bounded nonsecret results into its journal.
+Generation A sets app `vm.swappiness` to 10. After A has independent live
+acceptance, create B as a separate commit with a small actual OS setting change
+(for example 20) and observe its effective value. No B change, application
+service, backup service or full release-qualification pipeline is included in A.
+
 ## Full local acceptance run
 
 Use two distinct, retrievable commits on `nixos-project-setup`. Record **A** once the full reference application, public enrollment, lockfiles, release scripts and recovery support are in place. Record **B** in a subsequent commit with an observable infrastructure change. A simple, reversible first pair sets the worker’s systemd `RestartSec` to 2 seconds in A and 5 seconds in B. Check the effective `RestartUSec` on both systems. Record both full commit IDs for replay. Keep the PostgreSQL major and job data format compatible for this first rollback drill. When an actual update introduces a migration, run the same exercise with that migration and its explicit recovery path.

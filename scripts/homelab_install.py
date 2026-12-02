@@ -118,7 +118,8 @@ def build_artifacts(state, role, descriptor, revision, report_dir):
         with os.fdopen(fd, "wb") as log:
             result = subprocess.run(["nix", "build", "--no-write-lock-file", "--option", "builders", "",
                                      "--out-link", str(root), *selection], stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=log, timeout=3600, pass_fds=(9,))
+                                    stdout=log, stderr=log, timeout=3600,
+                                    pass_fds=(9,) if os.environ.get("HOMELAB_OPERATION_ID") else ())
         require(result.returncode == 0 and check_gcroot(root, output, recorded=True),
                 "Exact bootstrap artifact build failed; inspect the private build log")
         outputs[name] = output
@@ -161,8 +162,24 @@ def observe_os(options, hostname, descriptor, manifest, gateway, *, root="/", ar
     return result
 
 
-def verify_artifacts(descriptor, artifacts, revision):
+def verify_artifacts(descriptor, artifacts, revision, *, compiled=None):
     """Re-derive public artifact paths from the original full commit, never HEAD."""
+    if compiled is not None:
+        # A credentialed builder runs an operator-selected immutable Nix output.
+        # Its compiled contract has already evaluated these exact derivations;
+        # it must not evaluate or execute build-writable source with credentials.
+        path = Path(compiled)
+        require(str(path).startswith("/nix/store/") and path.resolve() == path
+                and path.stat().st_uid == 0 and not path.stat().st_mode & 0o222,
+                "Compiled installer contract must be immutable in the Nix store")
+        contract = json.loads(path.read_text())
+        require(contract.get("schema_version") == 1 and contract.get("revision") == revision
+                and contract.get("descriptor") == descriptor
+                and all(artifacts.get(name) == contract["artifacts"].get(name)
+                        for name in ("system", "guard", "installer")),
+                "Installation artifacts differ from the immutable exact-source contract")
+        require(artifacts.get("python") == guard_interpreter(artifacts["guard"]), "Guard interpreter changed")
+        return
     for name, selection in artifact_selections(descriptor["role"], descriptor, revision).items():
         require(artifacts.get(name) == evaluate_artifact(selection), "Installation artifact differs from its committed contract")
     require(artifacts.get("python") == guard_interpreter(artifacts["guard"]), "Guard interpreter changed")
@@ -235,14 +252,15 @@ def observe_completed_installation(record, disk, manifest, key, evidence):
 
 
 def install_first(*, descriptor, artifacts, revision, manifest, key, credential, known_hosts,
-                  sources, gateway, report_dir, begin):
+                  sources, gateway, report_dir, begin, compiled=None, private_temporary_root=None,
+                  authentication_proof=None):
     """Caller has positively enrolled this blank boot; no implicit retries are allowed."""
     role = descriptor["role"]
     hostname = role + ".lab.test"
     # Re-derive all selections from the exact commit before any key staging or
     # destructive invocation. A caller cannot substitute raw disko, another
     # role's system, a stale per-boot guard or different installer tooling.
-    verify_artifacts(descriptor, artifacts, revision)
+    verify_artifacts(descriptor, artifacts, revision, compiled=compiled)
     require(credential in ("operator", "deployment"), "Unexpected bootstrap credential")
     private(key)
     require(" ".join(tool_output("ssh-keygen", "-y", "-P", "", "-f", key).split()[:2]) == manifest["ssh"][credential],
@@ -251,11 +269,14 @@ def install_first(*, descriptor, artifacts, revision, manifest, key, credential,
     require(known_hosts.read_text() == f"{hostname},{descriptor['ipv4']} {descriptor['ssh_host_key']}\n",
             "Installer trust file differs from the verified descriptor")
     negative_record = dict(configuration=dict(guests={role: dict(hostname=hostname, ipv4=descriptor["ipv4"])}))
-    authentication_rejections(negative_record, role, key, known_hosts, descriptor, report_dir)
+    rejected = authentication_rejections(negative_record, role, key, known_hosts, descriptor, report_dir)
+    if authentication_proof is not None:
+        authentication_proof(rejected)
     return install_over_forward(
         hostname=hostname, known_hosts=known_hosts, key=key, manifest=manifest, descriptor=descriptor,
         sources=sources, artifacts=artifacts, log_path=report_dir / (role + "-install-" + uuid.uuid4().hex + ".log"),
         preflight=lambda options: preflight(options, hostname, descriptor), begin=begin,
+        private_temporary_root=private_temporary_root,
         observe=lambda options: observe_os(options, hostname, descriptor, manifest, gateway, root="/mnt",
                                            artifacts=artifacts, revision=revision),
     )

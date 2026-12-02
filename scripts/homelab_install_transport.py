@@ -37,8 +37,8 @@ def tool_output(*args):
 
 
 @contextmanager
-def temporary_tree(*, secrets):
-    base = Path("/dev/shm" if secrets else "/tmp").resolve(strict=True)
+def temporary_tree(*, secrets, base=None):
+    base = Path(base if base is not None else ("/dev/shm" if secrets else "/tmp")).resolve(strict=True)
     mounts = json.loads(command("findmnt", "--json", "--target", base, "--output", "FSTYPE,OPTIONS"))["filesystems"]
     require(len(mounts) == 1 and "rw" in mounts[0]["options"].split(","), "Temporary filesystem is not writable")
     kind, options = mounts[0]["fstype"], mounts[0]["options"].split(",")
@@ -156,7 +156,7 @@ def verified_forward(hostname, known_hosts, key, scratch, helpers):
 
 
 def install_over_forward(*, hostname, known_hosts, key, manifest, descriptor, sources,
-                         artifacts, log_path, preflight, begin, observe):
+                         artifacts, log_path, preflight, begin, observe, private_temporary_root=None):
     """Network-only primitive: no libvirt, disk allocation or journal acquisition.
 
     The caller owns durable intent through begin(), and supplies custody paths
@@ -164,10 +164,11 @@ def install_over_forward(*, hostname, known_hosts, key, manifest, descriptor, so
     retried as a fresh installation by the caller.
     """
     preflight(ssh_options(known_hosts, key))  # Strict rejection precedes staging/forwarding.
-    with temporary_tree(secrets=True) as scratch, temporary_tree(secrets=False) as helpers:
+    with temporary_tree(secrets=True, base=private_temporary_root) as scratch, temporary_tree(secrets=False) as helpers:
         with verified_forward(hostname, known_hosts, key, scratch, helpers) as forward:
             preflight(forward["options"])
-            payload = stage_identity(scratch, sources, manifest, descriptor["role"])
+            custody = sources(scratch) if callable(sources) else sources
+            payload = stage_identity(scratch, custody, manifest, descriptor["role"])
             require(forward["process"].poll() is None, "Verified forwarding ended before installation")
             args = [artifacts["installer"] + "/bin/nixos-anywhere", "--build-on", "local", "--phases", "disko,install",
                     "--store-paths", artifacts["guard"], artifacts["system"],
