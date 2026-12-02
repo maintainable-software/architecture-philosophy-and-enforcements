@@ -1,8 +1,10 @@
 """Retain the public flake media and firmware; allocate only tiny private VARS files."""
 
+import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 from homelab_disk_state import REPO, private, require, same_identity
@@ -14,35 +16,66 @@ OUTPUTS = {"installer": ("lab-installer", "iso/homelab-installer-x86_64-linux.is
            "firmware": ("lab-firmware", "FV/OVMF_CODE.fd")}
 
 
+def check_gcroot(root, output, *, recorded):
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return False
+    require(recorded, "Unrecorded asset GC root exists")
+    require(stat.S_ISLNK(info.st_mode) and info.st_uid == os.geteuid()
+            and info.st_gid == os.getegid() and os.readlink(root) == output,
+            "Asset GC root differs from its recorded output or owner")
+    return True
+
+
+def retain_asset(directory, assets, name, package, relative, selected, save):
+    output, output_name = selected["outPath"], selected["outputName"]
+    root = directory / name
+    # nix build treats --out-link as a prefix and suffixes non-"out" outputs.
+    # Inspect the evaluated output name; never infer it from the store basename.
+    build_root = root if output_name == "out" else directory / f"{name}-{output_name}"
+    expected = dict(output=output, gcroot=str(root), file=str(Path(output) / relative))
+    recorded = name in assets
+    if recorded:
+        require(assets[name] == expected,
+                "Flake media changed since lab creation; preserve the running lab and reconcile explicitly")
+    for candidate in {root, build_root}:
+        check_gcroot(candidate, output, recorded=recorded)
+    if not recorded:
+        assets[name] = expected
+        save()  # The canonical root and exact store result precede realization.
+    result = subprocess.run(
+        ["nix", "build", "--out-link", str(root), str(REPO) + f"#{package}^{output_name}"],
+        cwd=REPO, stdin=subprocess.DEVNULL, timeout=1800, pass_fds=(9,),
+    )
+    require(result.returncode == 0, f"Unable to realize and retain {package}")
+    require(check_gcroot(build_root, output, recorded=True) and Path(expected["file"]).is_file(),
+            "Built asset does not match the recorded GC root")
+    if build_root != root:
+        # Preserve a correctly retained firmware-fd from an interrupted old run.
+        # The exact store path has no derivation-output suffix under --add-root.
+        check_gcroot(root, output, recorded=True)
+        result = subprocess.run(
+            ["nix-store", "--realise", output, "--add-root", str(root)],
+            cwd=REPO, stdin=subprocess.DEVNULL, timeout=1800, pass_fds=(9,),
+        )
+        require(result.returncode == 0, f"Unable to register the canonical GC root for {package}")
+    require(check_gcroot(root, output, recorded=True), "Canonical asset GC root was not created")
+
+
 def retain_assets(state, record, save):
     directory = state / "lab/gcroots"
     private_directory(directory)
     for name, (package, relative) in OUTPUTS.items():
-        output = command("nix", "eval", "--raw", str(REPO) + f"#packages.x86_64-linux.{package}.outPath").strip()
-        require(re.fullmatch(r"/nix/store/[a-z0-9]{32}-[^/]+", output), "Invalid flake output path")
-        root = directory / name
-        expected = dict(output=output, gcroot=str(root), file=str(Path(output) / relative))
-        if name in record["assets"]:
-            require(record["assets"][name] == expected,
-                    "Flake media changed since lab creation; preserve the running lab and reconcile explicitly")
-        else:
-            require(not root.exists() and not root.is_symlink(), "Unrecorded asset GC root exists")
-            record["assets"][name] = expected
-            save()  # The root and exact store result are recorded before realization.
-        if root.is_symlink():
-            require(root.lstat().st_uid == os.geteuid() and os.readlink(root) == output,
-                    "Asset GC root differs from its recorded output")
-        else:
-            require(not root.exists(), "Asset root was replaced by a file")
-        # A retained output is not necessarily still registered with the GC.
-        # Re-register the same link using Nix, without ever changing its target.
-        result = subprocess.run(
-            ["nix", "build", "--out-link", str(root), str(REPO) + "#" + package],
-            cwd=REPO, stdin=subprocess.DEVNULL, timeout=1800, pass_fds=(9,),
-        )
-        require(result.returncode == 0, f"Unable to realize and retain {package}")
-        require(root.is_symlink() and os.readlink(root) == output and Path(expected["file"]).is_file(),
-                "Built asset does not match the recorded GC root")
+        selected = json.loads(command(
+            "nix", "eval", "--json", str(REPO) + f"#packages.x86_64-linux.{package}",
+            "--apply", "drv: { inherit (drv) outPath outputName; }",
+        ))
+        require(re.fullmatch(r"/nix/store/[a-z0-9]{32}-[^/]+", selected["outPath"]),
+                "Invalid flake output path")
+        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", selected["outputName"]),
+                "Invalid flake output name")
+        retain_asset(directory, record["assets"], name, package, relative, selected, save)
     firmware = Path(record["assets"]["firmware"]["output"])
     for filename in ("OVMF_CODE.fd", "OVMF_VARS.fd"):
         path = firmware / "FV" / filename
