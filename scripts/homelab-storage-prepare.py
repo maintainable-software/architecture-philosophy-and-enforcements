@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -32,11 +33,52 @@ def save(report, path):
     os.replace(temporary, path)
 
 
+def store_path(name, *, derivation=False):
+    # Nix JSON v4 uses store basenames, never arbitrary relative paths.
+    if (not isinstance(name, str) or
+            not re.fullmatch(r"[0123456789abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]+", name) or
+            name.endswith(".drv") != derivation):
+        raise RuntimeError("Expected a concrete Nix store basename.")
+    return f"/nix/store/{name}"
+
+
+def derivations(paths):
+    if not paths or any(not isinstance(path, str) or
+                        store_path(path.removeprefix("/nix/store/"), derivation=True) != path
+                        for path in paths):
+        raise RuntimeError("Expected explicit derivation paths in /nix/store.")
+    document = json.loads(command("nix", "derivation", "show", *paths).stdout)
+    if (not isinstance(document, dict) or document.get("version") != 4 or
+            not isinstance(document.get("derivations"), dict)):
+        raise RuntimeError("Expected pinned Nix derivation JSON version 4.")
+    graph = {}
+    for name, node in document["derivations"].items():
+        if not isinstance(node, dict) or node.get("version") != 4:
+            raise RuntimeError("Expected pinned Nix derivation JSON version 4 nodes.")
+        graph[store_path(name, derivation=True)] = node
+    if set(graph) != set(paths):
+        raise RuntimeError("Nix did not return the exact requested derivation graph.")
+    return graph
+
+
+def selected_outputs(node, names):
+    outputs = node.get("outputs")
+    if not isinstance(outputs, dict):
+        raise RuntimeError("Derivation outputs are unresolved; refusing to build.")
+    paths = []
+    for name in names:
+        if not isinstance(name, str) or not name or not isinstance(outputs.get(name), dict):
+            raise RuntimeError("Input references an unresolved derivation output.")
+        paths.append(store_path(outputs[name].get("path")))
+    return paths
+
+
 def prepare(report, report_path):
-    output = Path(command("nix", "eval", *LOCKED, "--raw", f"{TARGET}.outPath").stdout.strip())
-    report["output"] = str(output)
-    if not output.is_relative_to("/nix/store"):
+    output_path = command("nix", "eval", *LOCKED, "--raw", f"{TARGET}.outPath").stdout.strip()
+    if store_path(output_path.removeprefix("/nix/store/")) != output_path:
         raise RuntimeError("The probe output must use the existing /nix/store.")
+    output = Path(output_path)
+    report["output"] = str(output)
     if all((output / name).is_file() for name in ("kernel", "initrd", "dac-control.raw")):
         report["already_present"] = True
         return output
@@ -44,23 +86,34 @@ def prepare(report, report_path):
     # Read just the five repo build nodes and their immediate upstream inputs.
     # Do not realize (or recurse into) the kernel's compiler/source dependency tree.
     root = command("nix", "eval", *LOCKED, "--raw", f"{TARGET}.drvPath").stdout.strip()
-    local = [root, *json.loads(command("nix", "eval", *LOCKED, "--json", f"{TARGET}.probeBuilds").stdout)]
-    if len(set(local)) != 5:
+    builds = json.loads(command("nix", "eval", *LOCKED, "--json", f"{TARGET}.probeBuilds").stdout)
+    if not isinstance(builds, list) or not all(isinstance(path, str) for path in builds):
+        raise RuntimeError("Expected explicit small probe derivation paths.")
+    local = [root, *builds]
+    if len(local) != 5 or len(set(local)) != 5:
         raise RuntimeError("Expected the five explicit small probe derivations.")
-    graph = json.loads(command("nix", "derivation", "show", *local).stdout)
-    if set(graph) != set(local):
-        raise RuntimeError("Nix did not return the exact small-build graph.")
+    graph = derivations(local)
+    if selected_outputs(graph[root], ["out"]) != [str(output)]:
+        raise RuntimeError("Probe derivation output does not match the evaluated artifact.")
     upstream = {}
     for node in graph.values():
-        for derivation, outputs in node["inputDrvs"].items():
-            if derivation not in graph:
-                if not isinstance(outputs, list):
-                    raise RuntimeError("Unsupported dynamic upstream derivation; refusing to build.")
-                upstream.setdefault(derivation, set()).update(outputs)
-    descriptions = json.loads(command("nix", "derivation", "show", *upstream).stdout)
-    inputs = sorted({descriptions[drv]["outputs"][name]["path"]
-                     for drv, outputs in upstream.items() for name in outputs})
-    if not inputs or any(not path.startswith("/nix/store/") or path.endswith(".drv") for path in inputs):
+        node_inputs = node.get("inputs")
+        if not isinstance(node_inputs, dict) or not isinstance(node_inputs.get("drvs"), dict):
+            raise RuntimeError("Expected static derivation inputs; refusing to build.")
+        for name, reference in node_inputs["drvs"].items():
+            derivation = store_path(name, derivation=True)
+            if (not isinstance(reference, dict) or reference.get("dynamicOutputs") != {} or
+                    not isinstance(reference.get("outputs"), list) or not reference["outputs"] or
+                    not all(isinstance(output, str) and output for output in reference["outputs"])):
+                raise RuntimeError("Unsupported dynamic or unresolved input; refusing to build.")
+            if derivation in graph:
+                selected_outputs(graph[derivation], reference["outputs"])
+            else:
+                upstream.setdefault(derivation, set()).update(reference["outputs"])
+    descriptions = derivations(list(upstream))
+    inputs = sorted({path for drv, outputs in upstream.items()
+                     for path in selected_outputs(descriptions[drv], outputs)})
+    if not inputs:
         raise RuntimeError("Upstream prerequisites must resolve to concrete store outputs.")
     report.update(small_derivations=local, upstream_outputs=inputs)
     report["stage"] = "measuring-upstream-closure"
