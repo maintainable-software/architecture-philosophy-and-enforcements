@@ -35,6 +35,7 @@
     allowed-users = lib.mkForce [ "root" "operator" "build" "deploy" ];
     max-jobs = 1;
     cores = 4;
+    sandbox-fallback = false;
     extra-sandbox-paths = [ "/dev/kvm" ];
     system-features = lib.mkForce [ "kvm" "nixos-test" "benchmark" "big-parallel" ];
     builders = lib.mkForce "";
