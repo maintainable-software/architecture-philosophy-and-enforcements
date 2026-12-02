@@ -29,7 +29,7 @@ def check_gcroot(root, output, *, recorded):
 
 
 def retain_asset(directory, assets, name, package, relative, selected, save):
-    output, output_name = selected["outPath"], selected["outputName"]
+    output, output_name = selected["path"], selected["name"]
     root = directory / name
     # nix build treats --out-link as a prefix and suffixes non-"out" outputs.
     # Inspect the evaluated output name; never infer it from the store basename.
@@ -69,11 +69,15 @@ def retain_assets(state, record, save):
     for name, (package, relative) in OUTPUTS.items():
         selected = json.loads(command(
             "nix", "eval", "--json", str(REPO) + f"#packages.x86_64-linux.{package}",
-            "--apply", "drv: { inherit (drv) outPath outputName; }",
+            # An attribute set with outPath is coerced to a JSON string by Nix.
+            "--apply", "drv: { path = drv.outPath; name = drv.outputName; }",
         ))
-        require(re.fullmatch(r"/nix/store/[a-z0-9]{32}-[^/]+", selected["outPath"]),
+        require(isinstance(selected, dict), "Invalid flake output metadata: expected an object")
+        require(isinstance(selected.get("path"), str)
+                and re.fullmatch(r"/nix/store/[a-z0-9]{32}-[^/]+", selected["path"]),
                 "Invalid flake output path")
-        require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", selected["outputName"]),
+        require(isinstance(selected.get("name"), str)
+                and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", selected["name"]),
                 "Invalid flake output name")
         retain_asset(directory, record["assets"], name, package, relative, selected, save)
     firmware = Path(record["assets"]["firmware"]["output"])

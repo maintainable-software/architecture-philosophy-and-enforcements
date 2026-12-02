@@ -6,6 +6,7 @@ separately against the pinned assets; these tests never touch operator state.
 """
 
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -14,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from homelab_disk_state import REPO
-from homelab_lab_assets import retain_asset
+from homelab_lab_assets import retain_asset, retain_assets
 
 
 class AssetRetentionTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class AssetRetentionTests(unittest.TestCase):
         (self.output / "FV/OVMF_CODE.fd").write_bytes(b"synthetic firmware")
         self.root = self.directory / "firmware"
         self.build_root = self.directory / "firmware-fd"
-        self.selected = dict(outPath=str(self.output), outputName="fd")
+        self.selected = dict(path=str(self.output), name="fd")
         self.expected = dict(output=str(self.output), gcroot=str(self.root),
                              file=str(self.output / "FV/OVMF_CODE.fd"))
         self.assets = {}
@@ -151,9 +152,29 @@ class AssetRetentionTests(unittest.TestCase):
 
         with patch("homelab_lab_assets.subprocess.run", side_effect=build) as run:
             retain_asset(self.directory, assets, "installer", "lab-installer", "OVMF_CODE.fd",
-                         dict(outPath=str(output), outputName="out"), save)
+                         dict(path=str(output), name="out"), save)
         self.assertEqual(os.readlink(root), str(output))
         self.assertEqual(run.call_count, 1)
+
+    def test_invalid_evaluated_metadata_is_refused_before_recording_or_realization(self):
+        output = "/nix/store/" + "a" * 32 + "-OVMF-fd"
+        (self.directory.parent / "lab").mkdir(mode=0o700)
+        for selected, error in (
+            (output, "expected an object"),  # Nix's old outPath projection.
+            ({}, "Invalid flake output path"),
+            ({"path": None, "name": "fd"}, "Invalid flake output path"),
+            ({"path": output}, "Invalid flake output name"),
+            ({"path": output, "name": 1}, "Invalid flake output name"),
+        ):
+            with self.subTest(selected=selected):
+                record, save = {"assets": {}}, Mock()
+                with patch("homelab_lab_assets.command", return_value=json.dumps(selected)):
+                    with patch("homelab_lab_assets.subprocess.run") as run:
+                        with self.assertRaisesRegex(RuntimeError, error):
+                            retain_assets(self.directory.parent, record, save)
+                        run.assert_not_called()
+                save.assert_not_called()
+                self.assertEqual(record, {"assets": {}})
 
 
 if __name__ == "__main__":
