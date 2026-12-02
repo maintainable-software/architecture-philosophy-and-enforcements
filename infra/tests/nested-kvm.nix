@@ -1,12 +1,12 @@
 { pkgs }:
 (pkgs.testers.runNixOSTest {
   name = "homelab-nested-kvm";
-  nodes.machine = { ... }: {
+  nodes.machine = { lib, ... }: {
     system.stateVersion = "26.11";
     virtualisation = {
       cores = 1;
       memorySize = 512;
-      qemu.forceAccel = true;
+      qemu.forceAccel = lib.mkForce true;
       qemu.options = [ "-cpu host" ];
     };
     environment.etc."homelab-nested-proof".text = "nested-guest-reached\n";
@@ -24,7 +24,7 @@
     machine.succeed("test $(uname -m) = x86_64")
     machine.succeed("test $(cat /etc/homelab-nested-proof) = nested-guest-reached")
   '';
-}).overrideAttrs (_: {
+}).overrideTestDerivation (_: {
   preferLocalBuild = true;
   allowSubstitutes = false;
   requiredSystemFeatures = [ "kvm" "nixos-test" ];

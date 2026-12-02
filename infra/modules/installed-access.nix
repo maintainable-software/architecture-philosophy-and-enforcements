@@ -17,6 +17,7 @@ in
   users.users.root.hashedPassword = "!";
   users.users.operator = {
     isNormalUser = true;
+    extraGroups = [ "wheel" ];
     createHome = true;
     homeMode = "0700";
     hashedPassword = "!";
