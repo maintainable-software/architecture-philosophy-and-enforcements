@@ -1,0 +1,25 @@
+{
+  "network": {
+    "name": "nixos-homelab",
+    "bridge": "virbr-homelab",
+    "subnet": "192.168.100.0/24",
+    "gateway": "192.168.100.1",
+    "dns_domain": "lab.test"
+  },
+  "guests": {
+    "builder": {
+      "name": "nixos-homelab-builder",
+      "hostname": "builder.lab.test",
+      "ipv4": "192.168.100.10",
+      "memory_mib": 8192,
+      "vcpus": 4
+    },
+    "app": {
+      "name": "nixos-homelab-app",
+      "hostname": "app.lab.test",
+      "ipv4": "192.168.100.20",
+      "memory_mib": 4096,
+      "vcpus": 2
+    }
+  }
+}

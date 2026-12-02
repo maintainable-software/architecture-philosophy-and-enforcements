@@ -66,7 +66,7 @@
           pkgs.nix
           (pkgs.nixos-rebuild-ng.override { withShellFiles = false; })
           pkgs.openssh
-          pkgs.python3
+          (pkgs.python3.withPackages (ps: [ ps.libvirt-python ]))
           pkgs.qemu_kvm
           pkgs.sops
           pkgs.util-linux

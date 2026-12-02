@@ -12,3 +12,19 @@ disks *args:
 # Initialize or validate operator-held identities; --recover restores a matching kit.
 enroll *args:
     @bash scripts/homelab-enroll.sh "$@"
+
+# Boot and verify both blank-disk installers; builder installation is still pending.
+lab-up *args:
+    @bash scripts/homelab-lab.sh up "$@"
+
+# Gracefully stop owned guests; preserve disks, definitions, NVRAM and trust records.
+lab-down *args:
+    @bash scripts/homelab-lab.sh down "$@"
+
+# Read-only owned-domain/network observations; safe while installers are active.
+lab-status *args:
+    @bash scripts/homelab-lab.sh status "$@"
+
+# Prove descriptor-only startup with a tiny disposable image and paused domain.
+lab-fd-smoke *args:
+    @bash scripts/homelab-lab.sh fd-smoke "$@"
