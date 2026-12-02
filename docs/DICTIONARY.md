@@ -73,6 +73,13 @@ A first-level module that owns one application responsibility, such as
 navigation or runtime orchestration. The registry calls this module role
 `application-role`. An application can have several such modules.
 
+### Application Server
+
+The persistent virtual machine that receives an operating system from the
+[builder](#builder). Its hostname is `app.lab.test`. It boots from its own
+disk and keeps its identity and data across OS updates. The first two homelab
+milestones delivered the server OS. Hosting the reference application is planned.
+
 ### Application Shell
 
 A deployable application workspace in a monorepo. It starts the application
@@ -91,6 +98,14 @@ index. It directs the reader to local routing before individual concepts.
 The `boundaries.config.mjs` file that declares which source locations a
 repository covers, the workspaces and modules it recognizes, and which imports
 it permits. ESLint derives its architecture checks from these declarations.
+
+### Builder
+
+The virtual machine that builds a specified [release revision](#release-revision),
+runs infrastructure tests, and installs or updates the [application server](#application-server)
+over SSH. It keeps its own source checkout and build outputs. Its ordinary
+build account can compile and test code. A separate deployment account holds
+the credentials needed to change the server.
 
 ### Co-Located Docs
 
@@ -136,12 +151,36 @@ including their types, relationships, and constraints. For example, an
 ordering module might define the allowed order statuses in a SQL schema.
 A TypeScript union generated from those values is a derived artifact.
 
+### Deployment
+
+Updating an installed [lab target](#lab-target) to the requested
+[OS generation](#os-generation). For example, with `B` set to the full Git
+commit ID, `just deploy lab "$B"` delivers the built system and activates it
+on the server. After reboot, the builder checks which system actually booted.
+Repeating the command on an already-current server verifies it without
+another copy, activation, or reboot.
+
+### Disposable Guest
+
+A temporary virtual machine used for a particular check. For example, the
+[builder](#builder) boots a guest inside its isolated build environment and
+runs an assertion there. This nested test demonstrates that the builder can
+run a real VM using the workstation's hardware virtualization.
+
 ### Documented Technical Exception
 
 A workspace or first-level module whose technical boundary is required by a
 specific lifecycle, deployment, security, versioning, generation, or ownership
 constraint. The registry records the reason. For example, a generator may
 replace a complete package whenever its version changes.
+
+### Enrollment
+
+Establishing the identities and credentials by which the operator, builder,
+and application server recognize and access one another. `just enroll lab`
+creates them on first use and validates them on repeat runs. The repository
+holds public identities and encrypted credentials. The operator keeps the
+private material and a matching [recovery kit](#recovery-kit).
 
 ### First-Level Module
 
@@ -157,6 +196,22 @@ The canonical documentation files under `docs/` that define repository-wide
 facts, workflow rules, routing metadata, and shared terminology.
 
 They are routed through `docs/index.md` and area `index.md` files.
+
+### Homelab
+
+The local environment for building, installing, and updating a server on one
+physical workstation. The workstation owns the private network, virtual
+machines, and disks. It bootstraps the [builder](#builder) by installing its
+first OS. The builder then provisions the [application server](#application-server).
+
+### Host Pin
+
+The SSH public key a connecting machine expects the remote endpoint to
+present. During [provisioning](#provisioning), the workstation obtains the
+temporary installer's key from its local VM console. A mismatch stops the
+installation before secrets are sent or the disk is formatted. After the
+first disk boot, the builder checks the app server's separately enrolled
+permanent host key.
 
 ### Index Projection
 
@@ -175,6 +230,21 @@ linked-list `index.md` files for hierarchical discoverability. Each discovery
 entry supplies a linked title, description, primary `Read when` condition,
 and secondary tags.
 
+### Lab Target
+
+The named destination of a homelab installation or update. In
+`just provision lab "$A"`, `lab` selects the enrolled
+[application server](#application-server) and `"$A"` selects the
+[release revision](#release-revision) to install there.
+
+### Lab-Owned Disk
+
+A virtual disk the workstation records in its inventory with an identity and
+an assigned purpose. The builder, app server, and future backup service have
+separate disks. Ordinary lab shutdown preserves them. For first installation,
+the workstation attaches the disk it verified, and the installer checks that
+the intended disk is blank before formatting it.
+
 ### OKF Bundle
 
 The directory tree distributed as Open Knowledge Format knowledge. In this
@@ -185,6 +255,54 @@ agent skills, and co-located docs elsewhere are outside this boundary.
 The root `index.md` declares the version; nested indexes have no frontmatter.
 Other Markdown files are [concept documents](DICTIONARY.md#concept-document), except for
 the reserved optional `log.md`, which this template does not use.
+
+### Operation Journal
+
+The workstation's persistent record of changes to the [homelab](#homelab).
+Each run has an ID, an intended change, and space to record what actually
+happened and where the evidence is kept. The same operator can inspect the
+latest run from a fresh checkout with `bash scripts/homelab-operation.sh status`.
+An interrupted run goes through [reconciliation](#reconciliation).
+
+### OS Generation
+
+A bootable version of a machine's NixOS software and configuration. One disk
+can hold several generations. In the first app server update, generation B
+changed the kernel setting `vm.swappiness` from 10 to 20. Reading that value after reboot
+confirmed the new configuration was in effect. Reading a marker written
+under generation A showed that data on the original disk survived the update.
+
+### Provisioning
+
+Installing the first OS on the enrolled [lab target](#lab-target). Once
+the installer identity and blank disk have been verified, the builder
+installs the chosen system. The workstation then boots the server from that
+disk and the builder verifies its permanent identity. Subsequent OS changes
+on the installed disk use [deployment](#deployment).
+
+### Reconciliation
+
+Determining what an interrupted or failed operation actually did and recording
+that outcome in the [operation journal](#operation-journal). For example,
+after an attempted update stopped, the operator verified that the previous
+generation was still running and its disk marker was intact. This established
+a known state from which to retry the update.
+
+### Recovery Kit
+
+A separately held copy of the private material needed to recover an existing
+[enrollment](#enrollment). If the working copies are lost, the operator can
+restore matching identities and credentials with
+`just enroll lab --recover --recovery-kit /absolute/path/to/kit`.
+Restoring application data from a backup is a separate, planned workflow.
+
+### Release Revision
+
+The exact Git commit the [builder](#builder) receives as source for a release.
+A candidate is the revision selected for installation or update. The commands
+that perform the deployment can come from their own revision. For example,
+command revision C fixed activation of OS candidate B, so the app server
+booted B.
 
 ### Skill
 
@@ -260,6 +378,14 @@ routing, reading, and maintaining repository documentation. It uses the
 knowledge discoverable and consistent as the repository changes.
 [Demand-Driven Context](DICTIONARY.md#demand-driven-context) complements it when a task needs
 information that the available context does not yet establish.
+
+### Implementation Checkpoint
+
+The committed handoff for work on the [homelab](#homelab).
+`PROGRESS.homelab.md` records the tested revision, observed result, evidence
+location, and next action. A milestone passes when its stated condition has
+been observed on the lab. For example, the builder milestone required a
+successful local boot of a [disposable guest](#disposable-guest) inside the builder.
 
 ### Provisional Assumption
 
