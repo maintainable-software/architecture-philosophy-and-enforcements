@@ -99,6 +99,55 @@ class ConsoleTrustTests(unittest.TestCase):
 
 
 class DomainOwnershipTests(unittest.TestCase):
+    def test_exact_observed_resource_and_device_aliases_pass_live_and_persistent_xml(self):
+        record, disk = fixture()
+        root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))
+        ET.SubElement(ET.SubElement(root, "resource"), "partition").text = "/machine"
+        for path, name in (("./devices/input[@type='mouse']", "input0"),
+                           ("./devices/input[@type='keyboard']", "input1"),
+                           ("./devices/watchdog", "watchdog0")):
+            ET.SubElement(root.find(path), "alias", name=name)
+        verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
+        root.set("id", "12")
+        verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
+
+    def test_resource_normalization_rejects_changed_partition_attributes_children_and_priority(self):
+        record, disk = fixture()
+        for resource in ('<resource><partition>/other</partition></resource>',
+                         '<resource priority="1"><partition>/machine</partition></resource>',
+                         '<resource><partition type="other">/machine</partition></resource>',
+                         '<resource><partition>/machine<extra/></partition></resource>',
+                         '<resource><partition>/machine</partition><priority>1</priority></resource>',
+                         '<resource><partition>/machine</partition><partition>/machine</partition></resource>'):
+            root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))
+            root.append(ET.fromstring(resource))
+            with self.subTest(resource=resource), self.assertRaisesRegex(RuntimeError, "resource partition"):
+                verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
+        root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))
+        for _ in range(2):
+            ET.SubElement(ET.SubElement(root, "resource"), "partition").text = "/machine"
+        with self.assertRaisesRegex(RuntimeError, "resource partition"):
+            verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
+
+    def test_device_aliases_reject_wrong_device_changed_name_and_extra_children(self):
+        record, disk = fixture()
+        for path, child in (("input[@type='mouse']", '<alias name="input1"/>'),
+                            ("input[@type='keyboard']", '<alias name="input0"/>'),
+                            ("watchdog", '<alias name="input0"/>'),
+                            ("audio", '<alias name="watchdog0"/>'),
+                            ("input[@type='mouse']", '<alias name="input0" priority="1"/>'),
+                            ("watchdog", '<alias name="watchdog0"><extra/></alias>'),
+                            ("input[@type='mouse']", '<source path="/host/input"/>')):
+            root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))
+            root.find("./devices/" + path).append(ET.fromstring(child))
+            with self.subTest(path=path, child=child), self.assertRaisesRegex(RuntimeError, "Unexpected (input|audio|watchdog)"):
+                verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
+        root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))
+        for _ in range(2):
+            ET.SubElement(root.find("./devices/watchdog"), "alias", name="watchdog0")
+        with self.assertRaisesRegex(RuntimeError, "Unexpected watchdog"):
+            verify_domain_xml(ET.tostring(root), record, "builder", disk, dict(uid=0, gid=0))
+
     def test_libvirt_runtime_aliases_addresses_and_block_indices_preserve_semantics(self):
         record, disk = fixture()
         root = ET.fromstring(domain_xml(record, "builder", disk, dict(uid=0, gid=0)))

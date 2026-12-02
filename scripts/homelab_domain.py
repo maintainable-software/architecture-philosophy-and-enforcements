@@ -82,6 +82,14 @@ def exact_source(node, attributes):
             "Domain disk source changed; refuse pathname fallback or backing/source extensions")
 
 
+def optional_alias(node, name):
+    """Only the observed libvirt alias may decorate these otherwise empty devices."""
+    children = list(node)
+    return not children or (len(children) == 1 and children[0].tag == "alias"
+                            and children[0].attrib == dict(name=name) and not list(children[0])
+                            and not (children[0].text or "").strip())
+
+
 def verify_domain_xml(xml, record, role, disk, dac):
     root = ET.fromstring(xml)
     guest = record["guests"][role]
@@ -91,8 +99,14 @@ def verify_domain_xml(xml, record, role, disk, dac):
             and root.findtext("name") == info["name"] and owner is not None
             and owner.attrib == {**owner_attributes(record, role), "allocation": disk["allocation_id"]},
             "Foreign or changed domain ownership; no resource will be adopted")
-    require({child.tag for child in root} <= {"name", "uuid", "metadata", "memory", "currentMemory", "vcpu", "os", "features", "cpu", "clock", "on_poweroff", "on_reboot", "on_crash", "devices", "seclabel"},
+    require({child.tag for child in root} <= {"name", "uuid", "metadata", "memory", "currentMemory", "vcpu", "os", "features", "cpu", "clock", "on_poweroff", "on_reboot", "on_crash", "devices", "seclabel", "resource"},
             "Unexpected domain execution policy")
+    resources = root.findall("resource")
+    require(not resources or (len(resources) == 1 and not resources[0].attrib
+            and len(list(resources[0])) == 1 and resources[0][0].tag == "partition"
+            and not resources[0][0].attrib and not list(resources[0][0])
+            and resources[0][0].text == "/machine" and not (resources[0].text or "").strip()),
+            "Unexpected domain resource partition or priority")
     require(memory_kib(root.find("memory")) == info["memory_mib"] * 1024
             and memory_kib(root.find("currentMemory") if root.find("currentMemory") is not None else root.find("memory")) == info["memory_mib"] * 1024
             and int(root.findtext("vcpu")) == info["vcpus"], "Domain resource budget changed")
@@ -123,11 +137,14 @@ def verify_domain_xml(xml, record, role, disk, dac):
             "Unexpected shared filesystem, socket, host device or other guest device")
     inputs = devices.findall("input")
     require(len(inputs) == 2 and sorted(node.get("type", "") for node in inputs) == ["keyboard", "mouse"]
-            and all(node.attrib == dict(type=node.get("type"), bus="ps2") and not list(node) for node in inputs),
+            and all(node.attrib == dict(type=node.get("type"), bus="ps2")
+                    and optional_alias(node, {"mouse": "input0", "keyboard": "input1"}.get(node.get("type")))
+                    for node in inputs),
             "Unexpected input device")
     for kind, attributes in (("audio", dict(id="1", type="none")), ("watchdog", dict(model="itco", action="reset"))):
         nodes = devices.findall(kind)
-        require(len(nodes) == 1 and nodes[0].attrib == attributes and not list(nodes[0]),
+        require(len(nodes) == 1 and nodes[0].attrib == attributes
+                and (optional_alias(nodes[0], "watchdog0") if kind == "watchdog" else not list(nodes[0])),
                 f"Unexpected {kind} device")
     require(devices.findtext("emulator") == record["emulator"], "Recorded QEMU executable changed")
     images = devices.findall("disk")
