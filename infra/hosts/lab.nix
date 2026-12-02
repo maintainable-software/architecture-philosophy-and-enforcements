@@ -10,8 +10,8 @@ let
 in
 {
   imports = [ ../modules/installed-boot.nix ../modules/installed-access.nix ];
-  # Observable OS-only generation A; the later B changes this actual setting.
-  boot.kernel.sysctl."vm.swappiness" = 10;
+  # Observable OS-only generation B; accepted generation A used 10.
+  boot.kernel.sysctl."vm.swappiness" = 20;
   users.groups.deploy = { };
   users.users.deploy = {
     isNormalUser = true;
