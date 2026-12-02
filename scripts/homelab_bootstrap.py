@@ -9,16 +9,21 @@ from homelab_disk_state import require
 from homelab_disk_storage import GIB, inspect_image
 from homelab_domain import domain_xml, stop_gracefully, verify_domain
 from homelab_fd import observe_descriptor_disk, start_from_descriptor
-from homelab_install import build_artifacts, descriptor_for, install_first, observe_os, permanent_hosts, validate_installation
+from homelab_install import (
+    build_artifacts, descriptor_for, install_first, observe_completed_installation, observe_os,
+    original_installation_evidence, permanent_hosts, validate_installation,
+)
 from homelab_installer_ssh import ssh_options, ssh_result, ssh_run
 
 
-def require_up_state(record, *, installers_only):
+def require_up_state(record, *, installers_only, recover_started=False):
     guests = record["guests"].values()
     if installers_only:
         require(all(guest["mode"] == "installer" and guest.get("installation") is None for guest in guests),
                 "--installers-only cannot run after an installation intent exists")
-    require(all((guest.get("installation") or {}).get("phase") != "started" for guest in record["guests"].values()),
+    require(all((guest.get("installation") or {}).get("phase") != "started"
+                or (recover_started and not installers_only and role == "builder")
+                for role, guest in record["guests"].items()),
             "Installation was started but not proven complete; inspect remote work/disk and reconcile. No formatting retry.")
 
 
@@ -72,6 +77,36 @@ def bootstrap_builder(state, record, disk, observed, manifest, key, hosts, revis
     intent.update(phase="verified", mounted=mounted)
     save()  # Successful installer exit AND mounted identity verification precede handoff.
     report["installation"].update(phase="verified", mounted=mounted)
+    save_report()
+
+
+def recover_mounted_builder(state, record, disk, domain, site, dac, manifest, key, save, report, save_report):
+    """Promote only a proven completed original install; no installer/start path."""
+    guest = record["guests"]["builder"]
+    require(domain is not None and domain.isActive() and domain.state(0)[0] in (1, 2),
+            "Mounted recovery requires the still-running original installer; preserve the started intent")
+    require(verify_domain(domain, record, "builder", disk, dac) == "installer",
+            "Mounted recovery requires the exact original installer domain")
+    evidence = original_installation_evidence(state, record, disk)
+    with site.image(disk) as descriptor:
+        site.check_image(disk, descriptor)
+        require(observe_descriptor_disk(domain, disk) == evidence["live_disk"],
+                "Mounted recovery live descriptor differs from the original installation")
+        mounted = observe_completed_installation(record, disk, manifest, key, evidence)
+        verify_domain(domain, record, "builder", disk, dac)
+        require(domain.isActive() and domain.state(0)[0] in (1, 2)
+                and observe_descriptor_disk(domain, disk) == evidence["live_disk"],
+                "Original installer domain or live descriptor changed during mounted verification")
+        site.check_image(disk, descriptor)
+        site.recheck()
+    intent = guest["installation"]
+    verified = {**intent, "phase": "verified", "mounted": mounted}
+    validate_installation({**guest, "installation": verified}, "builder", disk, record)
+    intent.update(verified)
+    save()  # No state promotion or domain mutation precedes the complete proof.
+    report.update(installation=dict(phase="verified", revision=intent["revision"], artifacts=intent["artifacts"],
+                                    mounted=mounted, recovered_from=evidence["operation_id"],
+                                    original_report=evidence["report"]))
     save_report()
 
 

@@ -17,7 +17,8 @@ except ImportError:
 
 from homelab_disk_inventory import inspect_configuration, load_inventory
 from homelab_bootstrap import (
-    bootstrap_builder, handoff_installed, require_up_state, resource_observation, start_installed, verify_installed,
+    bootstrap_builder, handoff_installed, recover_mounted_builder, require_up_state, resource_observation,
+    start_installed, verify_installed,
 )
 from homelab_disk_state import (
     REPO, journal_ready, operation_context, read_lock, require, state_directory, write_json,
@@ -115,9 +116,12 @@ Inspect that run's report, actual domain/network state and private record. Keep
 the operation open while the outcome is uncertain. After establishing a stable
 state, use homelab-operation.sh reconcile RUN_ID incomplete OBSERVATION, then
 repeat the intended command. A console held by another user is never seized.
-An install-started record is deliberately not retryable: inspect the actual
-remote job and disk outcome before explicit recovery work. No automatic path
-resets it or reruns disko. A verified installation or pending disk-only handoff
+An install-started record never retries formatting. After its original journal
+has been reconciled incomplete, ordinary up may prove the already completed
+mounted builder using its original release, installer boot, consumed guard
+intent, quiescent disk and exact domain/descriptor. Any missing proof refuses
+without changing the guest or installation intent. No path resets it or reruns
+disko. A verified installation or pending disk-only handoff
 resumes through exact definition checks. Routine installed up verifies the
 current enrolled role/system and persistent marker, not its original generation.
 down never force-stops a paused/hung guest, removes definitions or deletes disks,
@@ -199,15 +203,22 @@ def lab_up(state, args, operation, revision, report, save_report, report_dir):
                         "Expected a store-owned x86_64 QEMU emulator")
                 record = new_lab(config, manifest, inventory, state, operation, revision, str(Path(emulator).resolve()))
             validate_lab(record, config, manifest, inventory, state)
-            require_up_state(record, installers_only=args.installers_only)
+            require_up_state(record, installers_only=args.installers_only, recover_started=True)
             save = lambda: save_lab(state, record, operation)
             disks = {disk["role"]: disk for disk in inventory["disks"]}
             dac = inventory["doctor_proof"]["qemu_dac"]
             # Inspect all existing owned definitions before changing either guest.
             domains = {role: lookup_domain(conn, record, role, disks[role], dac) for role in record["guests"]}
+            if (record["guests"]["builder"].get("installation") or {}).get("phase") == "started":
+                network = lookup_network(conn, record)
+                require(network is not None and network.isActive(), "Mounted recovery requires the original active network")
+                report.update(lab_id=record["lab_id"], network_uuid=network.UUIDString(), guests={"builder": {}})
+                recover_mounted_builder(state, record, disks["builder"], domains["builder"], site, dac,
+                                        manifest, key, save, report["guests"]["builder"], save_report)
             retain_assets(state, record, save)
             network = ensure_network(conn, record)
-            report.update(lab_id=record["lab_id"], network_uuid=network.UUIDString(), guests={})
+            report.update(lab_id=record["lab_id"], network_uuid=network.UUIDString())
+            report.setdefault("guests", {})
             save_report()
             for role in ("builder", "app"):
                 guest = record["guests"][role]
@@ -219,7 +230,7 @@ def lab_up(state, args, operation, revision, report, save_report, report_dir):
                     domain = conn.defineXML(domain_xml(record, role, disk, dac))
                     require(domain is not None, "Failed to define the recorded installer domain")
                 verify_domain(domain, record, role, disk, dac)
-                report["guests"][role] = dict(uuid=guest["uuid"])
+                report["guests"].setdefault(role, {}).update(uuid=guest["uuid"])
                 if guest.get("installation") is not None:
                     domain = handoff_installed(conn, domain, record, role, disk, dac, save)
                     report["guests"][role]["resources"] = resource_observation(

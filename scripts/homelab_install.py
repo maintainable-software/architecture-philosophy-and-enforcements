@@ -8,12 +8,12 @@ import shlex
 import subprocess
 import uuid
 
-from homelab_disk_state import REPO, private, require, write_json
+from homelab_disk_state import REPO, RUN_ID, private, read_bytes, read_json, require, write_json
 from homelab_disk_storage import command
 from homelab_enrollment_store import new_private_file, private_directory
 from homelab_install_transport import install_over_forward, tool_output
 from homelab_installer_console import parse_identity, verify_identity
-from homelab_installer_ssh import authentication_rejections, ssh_run, verify_guest_disk
+from homelab_installer_ssh import authentication_rejections, ssh_options, ssh_result, ssh_run, verify_guest_disk
 from homelab_lab_assets import check_gcroot
 
 
@@ -139,19 +139,99 @@ def preflight(options, hostname, descriptor):
     ssh_run(options, hostname, "test ! -e /run/homelab-provision/intent.json && test ! -L /run/homelab-provision/intent.json")
 
 
-def observe_os(options, hostname, descriptor, manifest, gateway, *, root="/", artifacts=None, revision=None):
+def observe_os(options, hostname, descriptor, manifest, gateway, *, root="/", artifacts=None, revision=None,
+               recover_started=False):
     expected = dict(root=root, descriptor=descriptor, manifest=manifest, gateway=gateway,
-                    system=artifacts["system"] if artifacts else None, revision=revision)
+                    system=artifacts["system"] if artifacts else None, revision=revision, recover_started=recover_started)
     python = artifacts["python"] if root == "/mnt" else "/run/current-system/sw/bin/python3"
     script = ("sudo -n " if root == "/" else "") + shlex.join([python, "-I", "-", json.dumps(expected)])
-    result = json.loads(ssh_run(options, hostname, script, user="operator" if root == "/" else "root",
-                                input_data=Path(__file__).with_name("homelab_observe_os.py").read_bytes()))
+    remote = ssh_result(options, hostname, script, user="operator" if root == "/" else "root",
+                        input_data=Path(__file__).with_name("homelab_observe_os.py").read_bytes())
+    require(remote.returncode != 255, "Pinned installed-system SSH failed; no alternate authentication or host key was tried")
+    require(remote.returncode == 0, "Authenticated remote installed-system observer rejected the inspection; private output withheld")
+    result = json.loads(remote.stdout)
     require(result.get("schema_version") == 1 and result.get("domain_uuid") == descriptor["domain_uuid"]
             and result.get("role") == descriptor["role"] and result.get("root") == root
             and all(result.get(field) is True for field in ("host_key_verified", "age_recipient_verified",
                                                            "permissions_verified", "bootloader_verified")),
             "Incomplete installed-system observation")
+    require(not recover_started or (result.get("consumed_intent_verified") is True
+                                    and result.get("installation_quiescent") is True),
+            "Mounted recovery lacks consumed-intent and quiescence proof")
     return result
+
+
+def verify_artifacts(descriptor, artifacts, revision):
+    """Re-derive public artifact paths from the original full commit, never HEAD."""
+    for name, selection in artifact_selections(descriptor["role"], descriptor, revision).items():
+        require(artifacts.get(name) == evaluate_artifact(selection), "Installation artifact differs from its committed contract")
+    require(artifacts.get("python") == guard_interpreter(artifacts["guard"]), "Guard interpreter changed")
+
+
+def original_installation_evidence(state, record, disk):
+    """Read the original journal/report and retained build request without repair."""
+    guest = record["guests"]["builder"]
+    validate_installation(guest, "builder", disk, record)
+    installation = guest["installation"]
+    require(installation["phase"] == "started" and guest["mode"] == "installer",
+            "Mounted recovery only handles an existing started builder installation")
+    operation = installation.get("operation_id", "")
+    require(RUN_ID.fullmatch(operation), "Started installation has no original operation")
+    directory = state / "operations" / operation
+    private(directory, directory=True)
+    journal = read_json(directory / "record.json")
+    revision, artifacts, descriptor = installation["revision"], installation["artifacts"], installation["descriptor"]
+    expected_intent = f"Lab up; installers-only=False; revision {revision}; owned record {state / 'lab/record.json'}"
+    require(journal.get("id") == operation and journal.get("operation") == "lab-up"
+            and journal.get("status") == "incomplete" and journal.get("intent") == expected_intent,
+            "Original installation operation must be reconciled incomplete with its exact release intent")
+    reports = list(directory.glob("lab-up-*.json"))
+    require(len(reports) == 1, "Original installation report is missing or ambiguous")
+    report = read_json(reports[0])
+    require(report.get("operation_id") == operation and report.get("action") == "up"
+            and report.get("status") in ("started", "needs-reconciliation")
+            and report.get("revision") == revision and report.get("lab_id") == record["lab_id"]
+            and report.get("network_uuid") == record["network"]["uuid"], "Original installation report identity differs")
+    proof = report["guests"]["builder"]
+    require(proof.get("uuid") == guest["uuid"]
+            and proof.get("installation") == dict(phase="started", revision=revision, artifacts=artifacts)
+            and descriptor_for(record, "builder", disk, proof["console"]) == descriptor,
+            "Original installation report differs from the durable descriptor or artifacts")
+    roots = Path(artifacts["gcroots"])
+    require(roots.parent == state / "lab/gcroots" and re.fullmatch(r"install-builder-[0-9a-f]{32}", roots.name),
+            "Original installation GC roots are outside the recorded build directory")
+    private(roots, directory=True)
+    require(read_json(roots / "request.json") == dict(revision=revision, descriptor=descriptor),
+            "Original installation build request differs")
+    for name in ("guard", "system", "installer"):
+        require(check_gcroot(roots / name, artifacts[name], recorded=True) and Path(artifacts[name]).exists(),
+                "Original installation artifact retention is incomplete")
+    verify_artifacts(descriptor, artifacts, revision)
+    trust = state / "lab/installer-trust" / descriptor["domain_uuid"] / descriptor["boot_id"]
+    identity = read_json(trust / "identity.json")
+    require(guest["last_boot"] == descriptor["boot_id"]
+            and identity == {name: value for name, value in proof["console"].items() if name not in ("status", "challenge")},
+            "Original installer trust record differs from the consumed installation")
+    hosts = trust / "known_hosts"
+    expected_hosts = f"builder.lab.test,{descriptor['ipv4']} {descriptor['ssh_host_key']}\n"
+    require(read_bytes(hosts).decode() == expected_hosts, "Original installer known_hosts differs")
+    return dict(operation_id=operation, report=str(reports[0]), live_disk=proof["live_disk"], hosts=hosts)
+
+
+def observe_completed_installation(record, disk, manifest, key, evidence):
+    installation = record["guests"]["builder"]["installation"]
+    descriptor, artifacts = installation["descriptor"], installation["artifacts"]
+    private(key)
+    require(" ".join(tool_output("ssh-keygen", "-y", "-P", "", "-f", key).split()[:2]) == manifest["ssh"]["operator"],
+            "Recovery operator credential differs from enrollment")
+    options = ssh_options(evidence["hosts"], key)
+    hostname = record["configuration"]["guests"]["builder"]["hostname"]
+    challenge = os.urandom(32).hex()
+    observed = parse_identity(ssh_run(options, hostname, "homelab-installer-identity " + challenge), challenge)
+    require(descriptor_for(record, "builder", disk, observed) == descriptor,
+            "Mounted recovery reached a different installer boot or key")
+    return observe_os(options, hostname, descriptor, manifest, record["configuration"]["network"]["gateway"],
+                      root="/mnt", artifacts=artifacts, revision=installation["revision"], recover_started=True)
 
 
 def install_first(*, descriptor, artifacts, revision, manifest, key, credential, known_hosts,
@@ -162,9 +242,7 @@ def install_first(*, descriptor, artifacts, revision, manifest, key, credential,
     # Re-derive all selections from the exact commit before any key staging or
     # destructive invocation. A caller cannot substitute raw disko, another
     # role's system, a stale per-boot guard or different installer tooling.
-    for name, selection in artifact_selections(role, descriptor, revision).items():
-        require(artifacts.get(name) == evaluate_artifact(selection), "Installation artifact differs from its committed contract")
-    require(artifacts.get("python") == guard_interpreter(artifacts["guard"]), "Guard interpreter changed")
+    verify_artifacts(descriptor, artifacts, revision)
     require(credential in ("operator", "deployment"), "Unexpected bootstrap credential")
     private(key)
     require(" ".join(tool_output("ssh-keygen", "-y", "-P", "", "-f", key).split()[:2]) == manifest["ssh"][credential],
