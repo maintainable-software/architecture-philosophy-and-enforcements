@@ -23,7 +23,7 @@ from homelab_disk_state import identity, write_json
 from homelab_domain import domain_xml, exact_source, stop_gracefully, verify_domain_xml
 from homelab_fd import observe_descriptor_disk, start_from_descriptor
 from homelab_fd_smoke import (
-    fd_smoke, observe_smoke_graph, read_smoke_sector, require_missing_group_refusal,
+    fd_smoke, observe_smoke_backend, observe_smoke_graph, read_smoke_sector, require_missing_group_refusal,
     retire_failed_smoke, smoke_xml, verify_smoke_sector,
 )
 from homelab_installer_console import PREFIX, parse_identity, verify_identity
@@ -289,8 +289,48 @@ class SmokeSectorTests(unittest.TestCase):
         monitor.assert_not_called()
 
 
+class SmokeBackendTests(unittest.TestCase):
+    def setUp(self):
+        self.observed = dict(root_node="libvirt-1-format", filename="/dev/fdset/0")
+        self.block = dict(qdev="/machine/peripheral/virtio-disk0/virtio-backend",
+                          inserted={"node-name": "libvirt-1-format", "file": "/dev/fdset/0",
+                                    "drv": "qcow2", "ro": False})
+
+    def test_exact_backend_requires_its_qom_drive_to_match_the_checked_root(self):
+        domain = Mock()
+        with patch("homelab_fd_smoke.qmp", side_effect=[[self.block], "libvirt-1-format"]) as monitor:
+            backend = observe_smoke_backend(domain, self.observed)
+        self.assertEqual(backend, "/machine/peripheral/virtio-disk0/virtio-backend")
+        self.assertEqual(monitor.call_args_list[0].args, (domain, "query-block"))
+        self.assertEqual(monitor.call_args_list[1].args,
+                         (domain, "qom-get", {"path": "/machine/peripheral/virtio-disk0/virtio-backend",
+                                              "property": "drive"}))
+
+    def test_missing_extra_mismatched_or_unsafe_backend_refuses_before_qom_lookup(self):
+        invalid = [[], [self.block, deepcopy(self.block)]]
+        for path in (None, "virtio-disk0", "libvirt-1-format", "/machine/peripheral/virtio-disk1/virtio-backend",
+                     '/machine/peripheral/virtio-disk0/virtio-backend "write -P 1 0 4096"',
+                     "/machine/peripheral/virtio-disk0/virtio-backend\nquit"):
+            invalid.append([{**self.block, "qdev": path}])
+        for key, value in (("node-name", "other-root"), ("file", "/dev/fdset/1"), ("drv", "raw"), ("ro", True)):
+            invalid.append([{**self.block, "inserted": {**self.block["inserted"], key: value}}])
+        invalid.append([{"qdev": self.block["qdev"]}])
+        for blocks in invalid:
+            with self.subTest(blocks=blocks), patch("homelab_fd_smoke.qmp", return_value=blocks) as monitor:
+                with self.assertRaisesRegex(RuntimeError, "uniquely match its checked descriptor graph"):
+                    observe_smoke_backend(Mock(), self.observed)
+                self.assertEqual(monitor.call_count, 1)
+
+    def test_qom_drive_mismatch_refuses_before_any_hmp_command(self):
+        for drive in (None, "other-root", "libvirt-1-storage"):
+            with self.subTest(drive=drive), patch("homelab_fd_smoke.qmp", side_effect=[[self.block], drive]) as monitor:
+                with self.assertRaisesRegex(RuntimeError, "drive differs from its checked root"):
+                    observe_smoke_backend(Mock(), self.observed)
+                self.assertEqual([call.args[1] for call in monitor.call_args_list], ["query-block", "qom-get"])
+
+
 @contextmanager
-def simulated_smoke(markers):
+def simulated_smoke(markers, hmp_replies=()):
     """Fake process/monitor mechanics; marker outcomes remain explicit at each test."""
     class MissingGroupError(Exception):
         def get_error_code(self):
@@ -335,6 +375,7 @@ def simulated_smoke(markers):
         yield conn
 
     outcomes = iter(markers)
+    replies = iter(hmp_replies)
 
     def monitor(_domain, execute, arguments=None):
         if execute == "query-status":
@@ -342,12 +383,19 @@ def simulated_smoke(markers):
         if execute == "quit":
             guest["active"] = False
             return {}
+        if execute == "query-block":
+            return [dict(qdev="/machine/peripheral/virtio-disk0/virtio-backend",
+                         inserted={"node-name": "root", "file": "/dev/fdset/0", "drv": "qcow2", "ro": False})]
+        if execute == "qom-get":
+            if arguments != dict(path="/machine/peripheral/virtio-disk0/virtio-backend", property="drive"):
+                raise AssertionError(arguments)
+            return "root"
         if execute == "human-monitor-command":
             command = arguments["command-line"]
             guest["commands"].append(command)
             if '"write ' in command:
                 guest["sector"] = bytes([next(outcomes)]) * 4096
-            return ""  # Observed QEMU behavior for correct and incorrect HMP IO.
+            return next(replies, "")  # Empty HMP replies alone never establish marker content.
         raise AssertionError(execute)
 
     def capture(*args):
@@ -357,7 +405,7 @@ def simulated_smoke(markers):
 
     with patch.dict("sys.modules", libvirt=bindings), patch("homelab_fd_smoke.connection", side_effect=connect), \
             patch("homelab_fd_smoke.command"), patch("homelab_fd_smoke.inspect_image"), \
-            patch("homelab_fd_smoke.observe_smoke_graph", return_value=dict(root_node="root")), \
+            patch("homelab_fd_smoke.observe_smoke_graph", return_value=dict(root_node="root", filename="/dev/fdset/0")), \
             patch("homelab_fd_smoke.qmp", side_effect=monitor), patch("homelab_fd_smoke.read_smoke_sector", side_effect=capture):
         yield guest, domain
 
@@ -368,13 +416,35 @@ class SmokeRoundTripTests(unittest.TestCase):
             result = fd_smoke(Path(temporary), "run-ABCDEFGHIJ", Path(temporary), "e" * 40)
             record = json.loads(Path(result["evidence"]).read_text())
             self.assertEqual(guest["connections"], 2)
-            self.assertEqual(guest["commands"], ['qemu-io root "write -P 90 0 4096"', 'qemu-io root "flush"',
-                                                 'qemu-io root "write -P 165 0 4096"', 'qemu-io root "flush"'])
+            self.assertEqual(guest["commands"], [
+                'qemu-io -d /machine/peripheral/virtio-disk0/virtio-backend "write -P 90 0 4096"',
+                'qemu-io -d /machine/peripheral/virtio-disk0/virtio-backend "flush"',
+                'qemu-io -d /machine/peripheral/virtio-disk0/virtio-backend "write -P 165 0 4096"',
+                'qemu-io -d /machine/peripheral/virtio-disk0/virtio-backend "flush"',
+            ])
             self.assertEqual([boot["sector_before"]["pattern"] for boot in record["boots"]], [0, 90])
             self.assertEqual([boot["sector_after"]["pattern"] for boot in record["boots"]], [90, 165])
             self.assertTrue(all(boot["missing_group_refused"] and boot["qemu_exited"] for boot in record["boots"]))
             self.assertFalse(Path(record["disk"]["path"]).exists())
             domain.undefine.assert_called_once_with()
+
+    def test_hmp_write_or_flush_diagnostics_and_invalid_replies_refuse_without_echoing_them(self):
+        for replies, commands in ((("Error: /private/synthetic-secret",), 1),
+                                  (("Permission conflict on node /private/synthetic-secret",), 1),
+                                  ((None,), 1), (("", "Error: /private/synthetic-secret"), 2),
+                                  (("", {}), 2)):
+            with self.subTest(replies=replies), tempfile.TemporaryDirectory() as temporary, \
+                    simulated_smoke((90,), replies) as (guest, domain):
+                with self.assertRaisesRegex(RuntimeError, "returned a diagnostic or invalid reply") as error:
+                    fd_smoke(Path(temporary), "run-ABCDEFGHIJ", Path(temporary), "e" * 40)
+                self.assertNotIn("synthetic-secret", str(error.exception))
+                record = json.loads(next(Path(temporary).glob("fd-smoke-*/record.json")).read_text())
+                self.assertEqual(record["status"], "needs-reconciliation")
+                self.assertEqual(record["boots"], [])
+                self.assertNotIn("synthetic-secret", json.dumps(record))
+                self.assertEqual(len(guest["commands"]), commands)
+                self.assertTrue(Path(record["disk"]["path"]).exists())
+                domain.undefine.assert_not_called()
 
     def test_empty_hmp_reply_cannot_hide_a_noop_wrong_write_or_stale_second_boot_marker(self):
         for markers, completed in (((0,), 0), ((91,), 0), ((90, 90), 1)):

@@ -106,6 +106,24 @@ def observe_smoke_graph(domain, disk):
     return observed
 
 
+def observe_smoke_backend(domain, observed):
+    """Bind the sole disposable virtio backend to the already checked FD graph."""
+    blocks = qmp(domain, "query-block")
+    # This fixture has one virtio vda disk, whose libvirt alias is virtio-disk0.
+    # Only the full child QOM path names its existing BlockBackend; selecting
+    # the format node creates another writer, and the parent alias has no backend.
+    backend = "/machine/peripheral/virtio-disk0/virtio-backend"
+    require(len(blocks) == 1 and blocks[0].get("qdev") == backend
+            and blocks[0].get("inserted", {}).get("node-name") == observed["root_node"]
+            and blocks[0].get("inserted", {}).get("file") == observed["filename"]
+            and blocks[0].get("inserted", {}).get("drv") == "qcow2"
+            and blocks[0].get("inserted", {}).get("ro") is False,
+            "Disposable backend does not uniquely match its checked descriptor graph")
+    require(qmp(domain, "qom-get", dict(path=backend, property="drive")) == observed["root_node"],
+            "Disposable backend drive differs from its checked root")
+    return backend
+
+
 def read_smoke_sector(domain, record, descriptor, recheck, directory):
     """Decode only after QEMU exits, using the original held input FD and an owned output FD."""
     require(not domain.isActive(), "Offline sector capture requires an inactive disposable")
@@ -211,21 +229,24 @@ def fd_smoke(state, operation, report_dir, revision):
                 start_from_descriptor(domain, record, record["disk"], descriptor, recheck, paused=True)
                 require_prelaunch(domain, record)
                 observed = observe_smoke_graph(domain, record["disk"])
-                record["attempt"].update(status="paused-before-write", graph=observed)
+                backend = observe_smoke_backend(domain, observed)
+                record["attempt"].update(status="paused-before-write", graph=observed, backend=backend)
                 save()
                 recheck()
                 # This HMP command's text output is not delivered over QMP on
                 # the observed QEMU. An empty reply proves no content at all.
                 result = qmp(domain, "human-monitor-command", {
-                    "command-line": f"qemu-io {observed['root_node']} \"write -P {pattern} 0 4096\"",
+                    "command-line": f"qemu-io -d {backend} \"write -P {pattern} 0 4096\"",
                 })
-                require(isinstance(result, str), "Unexpected HMP write response type")
+                require(isinstance(result, str) and not result.strip(), "Disposable HMP write returned a diagnostic or invalid reply")
                 require_prelaunch(domain, record)
+                require(observe_smoke_backend(domain, observed) == backend, "Disposable backend changed before flush")
                 flushed = qmp(domain, "human-monitor-command", {
-                    "command-line": f"qemu-io {observed['root_node']} \"flush\"",
+                    "command-line": f"qemu-io -d {backend} \"flush\"",
                 })
-                require(isinstance(flushed, str), "Unexpected HMP flush response type")
+                require(isinstance(flushed, str) and not flushed.strip(), "Disposable HMP flush returned a diagnostic or invalid reply")
                 require(observe_smoke_graph(domain, record["disk"]) == observed, "Disposable graph changed during marker write")
+                require(observe_smoke_backend(domain, observed) == backend, "Disposable backend changed during marker write")
                 record["attempt"].update(status="write-and-flush-requested", write_reply=result, flush_reply=flushed)
                 save()
                 quit_paused(domain, record)
