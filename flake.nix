@@ -33,6 +33,7 @@
         name = "nixos-homelab";
 
         packages = [
+          pkgs.age
           pkgs.bashInteractive
           pkgs.coreutils
           pkgs.git
@@ -45,6 +46,7 @@
           pkgs.openssh
           pkgs.python3
           pkgs.qemu_kvm
+          pkgs.sops
           pkgs.util-linux
           nixos-anywhere.packages.${system}.default
         ];
