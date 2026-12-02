@@ -83,7 +83,7 @@ def copy_closure(system, key, hosts, directory):
 
 
 def activate(options, action, contract):
-    script = shlex.join(['sudo', '-n', '/run/current-system/sw/bin/homelab-activate', action,
+    script = shlex.join(['/run/wrappers/bin/sudo', '-n', '/run/current-system/sw/bin/homelab-activate', action,
                          contract['artifacts']['system'], contract['revision']])
     result = ssh_result(options, 'app.lab.test', script, user='deploy', timeout=180)
     # The helper queues reboot only after it has verified current/profile. Its

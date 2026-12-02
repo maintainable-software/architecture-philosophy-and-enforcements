@@ -9,6 +9,7 @@ import sys
 from homelab_disk_state import require
 from homelab_os_deploy import deploy, finish_install
 from homelab_os_dispatch import dispatch
+from homelab_os_bundle import export_bundle
 from homelab_os_provision import provision, recover_mounted
 from homelab_os_state import deploy_account, read_contract
 
@@ -26,6 +27,10 @@ def main(contract_path):
         contract = read_contract(contract_path)
         require(len(sys.argv) >= 2, 'Expected an OS action')
         action = sys.argv[1]
+        if action == 'export-bundle':
+            require(len(sys.argv) == 3, 'Usage: homelab-os export-bundle FULL_REVISION')
+            export_bundle(sys.argv[2], sys.stdout.buffer)
+            return 0
         if action == 'dispatch':
             require(len(sys.argv) in (4, 5) and sys.argv[2] == 'lab', 'Usage: homelab-os dispatch lab FULL_REVISION [OPERATION_ID]')
             return dispatch(contract, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)

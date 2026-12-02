@@ -13,36 +13,25 @@ import tempfile
 
 from homelab_builder_release import command, environment, require
 from homelab_os_build import evaluate_runner, runner_expression
+from homelab_os_bundle import receive_bundle
 from homelab_os_state import OPERATION, operation_id
 
 
 def service_command(executable, action, request):
-    return ['sudo', '-n', '/run/current-system/sw/bin/systemd-run', '--quiet', '--pipe', '--wait', '--collect',
+    return ['/run/wrappers/bin/sudo', '-n', '/run/current-system/sw/bin/systemd-run', '--quiet', '--pipe', '--wait', '--collect',
             '--unit=homelab-os-app', '--service-type=exec', '--uid=deploy', '--gid=deploy',
             '--property=RuntimeDirectory=homelab-app', '--property=RuntimeDirectoryMode=0700',
             '--property=RuntimeMaxSec=3h', '--property=TimeoutStopSec=15s',
             '--property=KillMode=control-group', '--property=UMask=0077', '--property=PrivateTmp=yes',
-            '--', executable, action, json.dumps(request, sort_keys=True)]
+            '--', '/run/current-system/sw/bin/flock', '--shared', '--nonblock',
+            '/var/lib/homelab/commands/.registration.lock', executable, action, json.dumps(request, sort_keys=True)]
 
 
 @contextmanager
 def verified_bundle_snapshot(revision, contract, directory):
     """Git sees only a private bundle and a fresh config, never build-owned hooks/config."""
     require(re.fullmatch(r'[0-9a-f]{40}', revision), 'Use a full target commit')
-    source = Path('/var/lib/homelab/releases') / revision / 'source.bundle'
-    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    bundle = directory / 'source.bundle'
-    with os.fdopen(fd, 'rb') as incoming, bundle.open('xb') as outgoing:
-        info = os.fstat(incoming.fileno())
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 256 * 1024**2,
-                'Missing or oversized local public source bundle')
-        remaining = info.st_size
-        while remaining:
-            data = incoming.read(min(1024**2, remaining))
-            require(data, 'Local public bundle changed while reading')
-            outgoing.write(data)
-            remaining -= len(data)
-        require(not incoming.read(1), 'Local public bundle grew while reading')
+    bundle, descriptor = receive_bundle(revision, contract, directory)
     repository = directory / 'repository'
     command('git', '-c', 'init.templateDir=', 'init', '--initial-branch=nixos-project-setup', repository)
     git = ('git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-C', repository)
@@ -61,6 +50,10 @@ def verified_bundle_snapshot(revision, contract, directory):
     inventory = repository / 'infra/lab/installers.json'
     require(not inventory.is_symlink() and hashlib.sha256(inventory.read_bytes()).hexdigest()
             == contract['inventory_sha256'], 'Candidate target inventory changed')
+    lock = repository / 'flake.lock'
+    require(lock.is_file() and not lock.is_symlink()
+            and hashlib.sha256(lock.read_bytes()).hexdigest() == descriptor['lock_sha256'],
+            'Candidate lockfile differs from public release descriptor')
     yield repository
 
 
@@ -84,11 +77,13 @@ def dispatch(contract, revision, requested_operation=None):
         with verified_bundle_snapshot(revision, contract, Path(temporary)) as repository:
             selected = evaluate_runner(runner_expression(repository, revision, repository, revision, None))
             require(selected['contract']['revision'] == revision
+                    and selected['contract']['command_revision'] == revision
+                    and selected['contract']['descriptor'] is None
                     and selected['contract']['public_sha256'] == contract['public_sha256']
                     and selected['contract']['inventory_sha256'] == contract['inventory_sha256'],
                     'Evaluated candidate belongs to a different target')
             with (directory / 'build.log').open('xb') as log:
-                result = subprocess.run(['sudo', '-n', '-H', '-u', 'build', '--',
+                result = subprocess.run(['/run/wrappers/bin/sudo', '-n', '-H', '-u', 'build', '--',
                                          '/run/current-system/sw/bin/nix', 'build', '--store', 'daemon',
                                          '--no-link', selected['derivation'] + '^out'], env=environment(),
                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=7200)
