@@ -1,0 +1,17 @@
+{
+  "age": {
+    "app": "age1hnp9xm6puxrnjnr6p7sj5gdhy703j4v2mau3tcudw6qr9tfgr3nssyz53n",
+    "builder": "age18x7agh3r2lu33dxlr5hjyxzyqkssw92c4t7tqk4f0q43zqdp3c7qu4g7h8",
+    "recovery": "age1n2uve3n8ghq2q2l4w0yzkskcc7s45sm4zsp2zwrl5zx95uaf3sqqlhn8cn"
+  },
+  "enrollment_id": "91eea820-cebd-4f21-b1e1-02721698e76d",
+  "schema_version": 1,
+  "ssh": {
+    "app_host": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBH4aAtPqYrtntE7vmfuur7puW40YnuX9NGCiyguFq67",
+    "backup_sftp": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKbinZYFWevRu7HldqBiS9CGq8SzwiEiPNJ/CLu5ZUkX",
+    "builder_host": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEw5wK9D07bXD6eyVfgpd8WCL3mYFf2oSRQvDop5J0/t",
+    "deployment": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE8b7lA6/EizfkQT0Ta6inJvT0uGN4Lpnx2fvoOESjzW",
+    "operator": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHrC7RjGkVZgEmJLILiM4gGu4PELSld8WUWX1bUqahs2"
+  },
+  "target": "lab"
+}

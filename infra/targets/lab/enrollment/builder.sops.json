@@ -1,0 +1,19 @@
+{
+	"deployment_ssh_private_key": "ENC[AES256_GCM,data:DPhgEzEgeJB33I8OTCsv3gjUchaUwVPqTizVbUXqbX3aStvfaEeNoYztQ8kIMMB/HiYaPkjvg68tMdFyrGdVnfEr9rD3vK6I9lvxcG7zU9gCsjHPyHTrn/B8xSqMfirZgzcjBkCpaz6g84YG6CuLG2Jj/T80g9LhRv9xHGXbuWootN8IApZi20q5SDWpzCquEwbAAgn1lpcG82hYY0cjCPhi/pEW8MmwrukpaB1SCfIB35UDwk4rmKZJbvHdnZXJX8HTh4bnDo1/EmxhPuIefY3rBX+jGNOJhCq0RSU9Pv+FVosKmOuG067Jiv4QZx5osW22ROgkoJQnpwj5XYnIb1aM3uUYOAPJGTocI84iOEUUPBZUX5nb/RqBuP9O7LMXnb+5TXP+F7uWAA/h5dc8Bk0qgkyt/pEooCtUyXuaNAliN3okHXC69pK1jOcS8r9kBzvoa7BjG3YX6gvnwaDJOpiRQ3RzhUfh1A6tjRRfZydi+qB/uJBmPuHqwVNKarg8lSAf0mkyxO8+vHAv6zSXp4qsx69jj/QzJxPgquAW0wTC0Sg=,iv:OFd10bUhl86fiVgHett1AHKKfEIqPGj/Kh1xB7kkbJY=,tag:qH5MIbit7z6sEXDSx/6XqQ==,type:str]",
+	"sops": {
+		"age": [
+			{
+				"enc": "-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA1cWk1cjAvL2ZUTU5IVmNh\nUkVBOHI3SG54STQwclpJeURaUWI5TDB5RW5BCjlZWkR0UkZpYVV0bHY4M3lMWk9w\nUnZqUFkvclV4WjFDTjhRa1o4SHZnTHMKLS0tIHM4aStXcU1MQzZpS3FIRFdqbkxL\nVHpzMWN6VjJLSHB1VVpMT2JVV1RDajAKCURA0XnNVR7lslBraS7ahqhItyudXjg9\nwCz0jMFUmDyaagE24XHh4CcWDSyBS8WxtfwMSXR8DCFhXkHPXhz8BQ==\n-----END AGE ENCRYPTED FILE-----\n",
+				"recipient": "age18x7agh3r2lu33dxlr5hjyxzyqkssw92c4t7tqk4f0q43zqdp3c7qu4g7h8"
+			},
+			{
+				"enc": "-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSB6eU9lMG9Pem01eGh1UXpO\nRTVrTjFQVG1KYWkwQzNHTEVaV3dWK2UvZEZzClRhT05KUGVqam85eStmbTZmRXBk\nallmWTlaWXpZc29kUXducHhTdyt4VFEKLS0tIFdCTTVPUnZFODBrcDRvMjJSbWNF\nWEN0Y2JpcUZQZDV0cGhCeml2QmVIbjgK8vlW1L+NSI3M1zAcGJJw2oFpln+xj4Aq\npjtOizH1FTQshyLv1ugQNjtIPClAuL2M3y9e6U6dpyuAMIKor6F0cQ==\n-----END AGE ENCRYPTED FILE-----\n",
+				"recipient": "age1n2uve3n8ghq2q2l4w0yzkskcc7s45sm4zsp2zwrl5zx95uaf3sqqlhn8cn"
+			}
+		],
+		"lastmodified": "2026-12-02T12:45:44Z",
+		"mac": "ENC[AES256_GCM,data:hoLSoTli1c8J6hNzTTMNG3niqKf+oOPDmjyVxjiOukpTUHbBoMqkZOvgvbrSX4OQE9FiIcqRtX2Oo5HauaOWHnpuiufgk69XAZcgth07cuOOYdy0gsT6XrkfK6aFP07MOpUGjw/qpuzOKoUHXNYZd+xrXlnqkNMXJG9sHFthmFA=,iv:mb+Hfk+yFaA0ROI8e22wq+VuVbLGmu8bSTrH57HQc70=,tag:5BZm9IuvfBPKOLhZa7cQ9A==,type:str]",
+		"unencrypted_suffix": "_unencrypted",
+		"version": "3.13.3"
+	}
+}
