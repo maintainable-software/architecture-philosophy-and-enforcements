@@ -27,6 +27,8 @@
       pkgs = nixpkgs.legacyPackages.${system};
     in
     {
+      packages.${system}.storage-probe = import ./infra/lab/storage-probe.nix { inherit pkgs; };
+
       devShells.${system}.default = pkgs.mkShellNoCC {
         name = "nixos-homelab";
 

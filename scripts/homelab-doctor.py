@@ -1,4 +1,4 @@
-"""Read-only workstation observations. No files, guests, or networks are created."""
+"""Workstation observations followed, unless read-only, by a journaled storage probe."""
 
 import argparse
 import ipaddress
@@ -60,6 +60,7 @@ def inspect_checkout():
         report("INFO", f"Worktree has staged, unstaged or untracked changes:\n{changes}")
     else:
         report("OK", "Worktree is clean.")
+    return {"revision": revision, "worktree": changes}
 
 
 def inspect_journal():
@@ -300,6 +301,34 @@ def inspect_storage(args):
     report("INFO", "Budget actual disk growth for 80 GiB builder + 32 GiB app logical disks, "
            "backups, another release and recovery disk. "
            "No capacity reservation or storage acceptance is implied.")
+    return {"mount": candidate, "image_dir": str(image_path)}
+
+
+def probe_storage(checkout, storage):
+    image_dir = storage["image_dir"]
+    if storage["mount"]["target"] == "/" or Path(image_dir).is_relative_to("/nix/store"):
+        report("BLOCKER", "The disposable image must be on the selected mounted volume, "
+               "outside root and the Nix store. No fallback is selected.")
+        return 1
+    report("INFO", "DISPOSABLE probe: entering the operation journal; up to 256 MiB logical "
+           "disk, two 512 MiB/1 vCPU guest boots, and one paused access-control QEMU. "
+           "Only synthetic data is used. Missing guest artifacts use bounded, pinned preparation.")
+    intent = (f"Disposable storage proof on {image_dir}; "
+              f"mount {storage['mount']['source']} {storage['mount']['maj:min']}; "
+              f"revision {checkout['revision']}; resource UUIDs and evidence in the run's storage-probe report")
+    result = subprocess.run([
+        "bash", str(REPO / "scripts/homelab-operation.sh"), "run", "doctor-storage-probe", intent,
+        "python3", "-B", str(REPO / "scripts/homelab-storage-probe.py"),
+        "--image-dir", image_dir, "--mount", json.dumps(storage["mount"]),
+        "--revision", checkout["revision"], "--worktree", checkout["worktree"],
+    ], stdin=subprocess.DEVNULL)
+    if result.returncode:
+        report("BLOCKER", "Storage was not accepted. Inspect the private report and the operation "
+               "journal; reconcile any failed/interrupted run before repeating doctor.")
+    else:
+        report("OK", "The disposable storage checks passed; observed identities and cleanup "
+               "are recorded in operator state. No persistent lab was allocated.")
+    return 0 if result.returncode == 0 else 1
 
 
 def absolute_path(value):
@@ -311,14 +340,14 @@ def absolute_path(value):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Inspect homelab prerequisites without creating files or changing the lab. "
-                    "Run inside nix develop.",
-        epilog="Exit 0: requested read-only observations have no blockers; "
-               "1: blockers or unimplemented full probe; 2: invalid arguments. "
+        description="Inspect homelab prerequisites, then probe disposable storage through libvirt. "
+                    "Use --read-only to skip all writes. Run inside nix develop.",
+        epilog="Exit 0: the requested diagnostics/probe passed; "
+               "1: blockers or storage not accepted; 2: invalid arguments. "
                "Storage remains unproved in read-only mode.",
     )
     parser.add_argument("--read-only", action="store_true",
-                        help="request only observations; full storage proof is not implemented yet")
+                        help="request only observations; create no reports, images or domains")
     parser.add_argument("--subnet", type=ipaddress.IPv4Network, default="192.168.100.0/24",
                         help="candidate IPv4 CIDR (default: %(default)s)")
     parser.add_argument("--image-dir", type=absolute_path, default="/mnt/ssd/nixos-homelab/images",
@@ -327,26 +356,27 @@ def main():
                         help="required mounted filesystem for the image directory (default: %(default)s)")
     parser.add_argument("--scratch-dir", type=absolute_path,
                         default=os.environ.get("TMPDIR") or "/tmp",
-                        help="scratch directory (default: TMPDIR or /tmp)")
+                        help="additional scratch directory to inspect; does not configure Nix builds "
+                             "(default: TMPDIR or /tmp)")
     args = parser.parse_args()
     report("INFO", "READ-ONLY observations: no lab mutations, probe files, report files "
            "or enrollment. Libvirt connections use qemu:///system with --readonly.")
     report("INFO", f"Candidate subnet: {args.subnet}.")
+    observations = {}
     for label, action in (("Checkout", inspect_checkout), ("Operation journal", inspect_journal),
                           ("Nix flake support", inspect_nix), ("Libvirt capabilities", inspect_libvirt),
                           ("Libvirt inventory", inspect_inventory), ("CPU", inspect_cpu),
                           ("KVM", inspect_kvm), ("Memory", inspect_memory)):
-        inspect(label, action)
+        observations[label] = inspect(label, action)
     inspect("Host/VPN IPv4 ranges", inspect_host_networks, args.subnet)
     inspect("Libvirt IPv4 ranges", inspect_libvirt_networks, args.subnet)
-    inspect("Storage observations", inspect_storage, args)
+    storage = inspect("Storage observations", inspect_storage, args)
     report("PENDING", "Actual builder host CPU passthrough, guest KVM exposure "
            "and a sandboxed nested VM boot remain unproved.")
-    if not args.read_only:
-        report("BLOCKER", "Full doctor is incomplete: disposable guest storage proof "
-               "is not implemented. Use --read-only to request only these observations.")
     report("INFO", f"Read-only diagnostics finished with {len(blockers)} blocker(s). "
            "Storage acceptance and step 1.2 remain pending.")
+    if not args.read_only and not blockers:
+        return probe_storage(observations["Checkout"], storage)
     return 1 if blockers else 0
 
 
