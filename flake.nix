@@ -38,7 +38,7 @@
           pkgs.just
           pkgs.libvirt
           pkgs.nix
-          pkgs.nixos-rebuild-ng
+          (pkgs.nixos-rebuild-ng.override { withShellFiles = false; })
           pkgs.openssh
           pkgs.qemu_kvm
           pkgs.util-linux
