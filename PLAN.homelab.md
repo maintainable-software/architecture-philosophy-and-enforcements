@@ -229,6 +229,54 @@ expires. The default lease is 120 seconds after the last heartbeat. Cleanup
 checks the owned domain UUID, project, run ID and disk before removal. A
 passing report requires observed absence of both the domain and the disk.
 
+### Local fixture releases
+
+Initialize a private bare fixture repository with a `main` ref that contains
+the enrolled revision. Set the governed start to the commit immediately
+before the first update subject to the commit message policy. In the
+implementation checkout, register the current committed tooling and the CA
+already verified for the enrolled HTTP baseline. Configure the fixture
+checkout's local remote from the registration response.
+
+```sh
+just release-init lab "$BARE" "$START" "$LAB_CA" >"$REGISTRATION"
+git -C "$FIXTURE" config remote.origin.receivepack "$(jq -er .receivepack "$REGISTRATION")"
+git -C "$FIXTURE" push origin main
+git -C "$FIXTURE" push origin HEAD:refs/heads/review/example
+```
+
+The receive hooks record the event ID in the push response. Find private event
+and worker records under `releases/lab/events/EVENT_ID/` and qualification
+reports under `qualifications/EVENT_ID/`. A failed or stale review is rejected
+by `just release-merge lab EVENT_ID refs/heads/review/example`. Successful
+review integration queues a separate main event. Push review-ref deletion to
+close it. A tag push records an ignored event. Release tags are written by the
+controller and retain their original revision on retries.
+
+The controller retains acceptance, artifact and rollback records under
+`releases/lab/` in operator state. The builder retains artifact and tooling
+roots under `/home/operator/.homelab-release/` and activation observations
+under `/var/lib/homelab/deploy/m5-activations/`. Use the live read-only
+observations and the builder unit state to reconcile the workstation journal
+after a loss of contact. The release controller holds an unresolved outcome.
+
+```sh
+just release-status lab
+just smoke lab "$EXPECTED"
+just promote lab "$REVISION" "$PASSING_RUN_ID"
+just rollback-previous lab "Reason for recovery"
+just release-resume lab "$CORRECTED_RUN_ID"
+just promote lab "$CORRECTED_REVISION" "$CORRECTED_RUN_ID"
+```
+
+Resume requires a passing rehearsal for corrected main against the recovered
+baseline. The retained enrolled disk and marker identify the compatible
+stateless fixtures. A tracked `infra/tests/homelab-fixture` selects `http` or
+`headless` on a newline-terminated line. Historical HTTP revisions omit it.
+Headless smoke reads the running unit's revision and boot ID over pinned SSH.
+Run `just qualify lab REV RUN_ID --boot-recovery` to include the disposable
+GRUB failure and recovery drill with an accepted baseline.
+
 ### OS-only app commands for milestone 2
 
 These commands document the OS-only M2 demonstration. The checkpoint lists the
