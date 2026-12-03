@@ -220,13 +220,24 @@ the evidence writer run on the workstation.
 For a GitLab run, start the project runner from `../gitlab-runner-lab/` with
 `nix run .#runner-vm -- --qualify`. Start a web pipeline on `main` with
 `HOMELAB_QUALIFY=1` and play `qualify-http` after `runner-smoke` passes.
-The [workstation entry point](scripts/homelab-gitlab-qualify.py) fetches
-`main` from the configured private project and requires its tip to match the
-requested SHA before and after qualification. Each GitLab job has a fresh
-install test with a null baseline. Its private report and HTTPS response are
+The GitLab project holds the fixture and CI configuration. The runner flake
+and its VM helpers live in a separate workstation directory outside Git.
+The [controller](scripts/homelab-gitlab-qualify.py) runs from the trusted
+`project-setup` checkout. It fetches `main` from `jgsalomon/test-project`
+over SSH and checks its tip against the requested SHA before and after
+qualification.
+The disposable guest uses 2 vCPUs and 3.5 GiB RAM. With the runner VM
+already up, the controller requires 5.5 GiB of available host memory and
+20 GiB free on the filesystem holding its state.
+
+Each new qualifying job runs a fresh install with a null baseline. Its
+private report and HTTPS response are
 under `${XDG_STATE_HOME:-$HOME/.local/state}/gitlab-runner-lab/qualification-controller/nixos-homelab/qualifications/gitlab-JOB_ID/`.
-Success requires the HTTPS response body to equal the SHA plus a newline and the teardown
-record to confirm removal of both the guest and its disk. After the run, use
+Success requires the HTTPS response body to equal the SHA plus a newline and
+both `guest_absent` and `disk_absent` to be true in `teardown.json`. A GitLab
+retry gets a new job ID. A duplicate request for the same ID rechecks the
+saved evidence against the current inputs. If `main` advances, start a
+pipeline for the new tip. After the run, use
 `nix run .#runner-vm -- --stop` from the runner flake directory.
 
 For a local review, use full ref names with
@@ -240,9 +251,25 @@ registered fixture repository's main.
 
 On review closure, run `just cleanup RUN_ID`. After runner loss,
 `just qualification-reap` reclaims abandoned attempts after their lease
-expires. The default lease is 120 seconds after the last heartbeat. Cleanup
+expires. For a GitLab job, run the reaper with `XDG_STATE_HOME` set to the
+runner's `qualification-controller/` directory, as shown in the runner README.
+The default lease is 120 seconds after the last heartbeat. Cleanup
 checks the owned domain UUID, project, run ID and disk before removal. A
 passing report requires observed absence of both the domain and the disk.
+
+#### Workstation regression tests
+
+To reproduce the workstation Python regression suite, enter `nix develop`
+from this checkout and run the following commands. The pinned Python
+environment includes the libvirt bindings and the documentation validator's
+dependencies used in the qualification guest.
+
+```sh
+suite_python=$(nix build --no-link --print-out-paths --impure --expr '
+  let pkgs = (builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux;
+  in pkgs.python3.withPackages (p: [ p.libvirt-python p.markdown-it-py p.pyyaml ])')
+PATH="$suite_python/bin:$PATH" python3 -m unittest discover -s scripts -p 'test_*.py'
+```
 
 ### Local fixture releases
 
