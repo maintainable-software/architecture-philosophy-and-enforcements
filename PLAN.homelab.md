@@ -4,7 +4,9 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Infrastructure comes first.** Prove the release and recovery workflow with test fixtures. Use a mock server, a file in place of a database, or a command with a controlled outcome wherever those provide the needed observation. Exercise real infrastructure operations when their behavior is the subject of the test. The [full local acceptance run](#full-local-acceptance-run) defines when the infrastructure stands.
 
-The [current checkpoint](PROGRESS.homelab.md) records M1 and M2 as passed at the OS-only boundary. Reuse that evidence and preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. M3–M6 below are proposed infrastructure work. The local lab plays the production role in rehearsals. A real production host, public DNS, provider-specific networking and a GitLab connection can be introduced separately.
+Milestones M1–M6 have each passed. For full-plan acceptance, the [current checkpoint](PROGRESS.homelab.md) calls for redeploying corrected main after rollback and then verifying both guests after a joint cold start. Preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. The local lab plays the production role in rehearsals.
+
+On the operator workstation, the separate GitLab runner flake lives in the sibling directory `../gitlab-runner-lab/`. Its `README.md` records the local HTTPS smoke test and how to run it against the company project. The first company pipeline and the subsequent integration with the release controller are pending. A real production host, public DNS and provider-specific networking can be introduced separately.
 
 [Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run)
 
