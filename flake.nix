@@ -37,6 +37,7 @@
           homelabEnrollment = enrollment;
           homelabInventory = inventory;
           homelabRevision = revision;
+          homelabWorkload = "http";
           homelabInstaller = nixos-anywhere.packages.${system}.default;
         };
         modules = [ module ] ++ nixpkgs.lib.optional (role == "builder") sops-nix.nixosModules.sops;
@@ -89,6 +90,11 @@
         builder-system = builder.config.system.build.toplevel;
         lab-system = lab.config.system.build.toplevel;
         http-fixture = lab.config.system.build.httpFixture;
+        headless-fixture = (import ./infra/lab/release-system.nix {
+          nixpkgs = nixpkgs.outPath;
+          inherit revision;
+          workload = "headless";
+        }).fixture;
         homelab-os = mkOSRunner { };
       };
 

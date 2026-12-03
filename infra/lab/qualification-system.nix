@@ -1,7 +1,9 @@
 { nixpkgs, source ? null, revision ? null, hostname ? "qualification",
-  ipv4 ? "10.0.2.15", image ? false }:
+  ipv4 ? "10.0.2.15", image ? false, workload ? "http", includeHttp ? true,
+  bootRecovery ? false }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
+  inherit (pkgs) lib;
   seed = "/var/lib/homelab/qualification";
   fixturePaths = "/var/lib/homelab/http-fixture";
   system = import (nixpkgs + "/nixos/lib/eval-config.nix") {
@@ -13,6 +15,10 @@ let
         boot.loader.grub = {
           enable = true;
           devices = [ "/dev/vda" ];
+          extraConfig = lib.optionalString bootRecovery ''
+            serial --unit=0 --speed=115200
+            terminal_output --append serial
+          '';
         };
         boot.initrd.availableKernelModules = [ "virtio_pci" "virtio_blk" "ahci" "sr_mod" "iso9660" ];
         boot.kernelParams = [ "console=ttyS0" ];
@@ -62,7 +68,7 @@ let
           serviceConfig.Type = "oneshot";
           path = [ pkgs.coreutils pkgs.util-linux ];
           script = ''
-            install -d -m 0700 ${seed} ${fixturePaths}
+            install -d -m 0700 ${seed}
             medium=/run/qualification-seed
             install -d -m 0700 "$medium"
             for attempt in $(seq 1 20); do
@@ -72,7 +78,10 @@ let
             mount -t iso9660 -o ro,nosuid,nodev,noexec /dev/disk/by-label/HOMELABRUN "$medium"
             trap 'umount "$medium"' EXIT
             install -m 0600 "$medium/authorized_keys" "$medium/ssh_host_ed25519_key" ${seed}/
-            install -m 0600 "$medium/server.crt" "$medium/server.key" "$medium/synthetic-secret" ${fixturePaths}/
+            ${lib.optionalString includeHttp ''
+              install -d -m 0700 ${fixturePaths}
+              install -m 0600 "$medium/server.crt" "$medium/server.key" "$medium/synthetic-secret" ${fixturePaths}/
+            ''}
             touch ${seed}/enrolled
           '';
         };
@@ -88,15 +97,18 @@ let
           curl git gnutar iproute2 jq nodejs_24 openssl (python3.withPackages (ps: [
             ps.libvirt-python ps.markdown-it-py ps.pyyaml
           ])) util-linux
-        ];
+        ] ++ lib.optional bootRecovery pkgs.grub2;
       })
-    ] ++ pkgs.lib.optionals (source != null) [
-      ({ config, lib, ... }: {
+    ] ++ lib.optionals (source != null) [
+      {
         environment.etc."homelab-qualification-revision".text = revision + "\n";
+        system.configurationRevision = revision;
+      }
+    ] ++ lib.optionals (source != null && workload == "http") [
+      ({ config, ... }: {
         environment.etc."homelab-qualification-runtime".text = builtins.toJSON
           (lib.genAttrs [ "http" "proxy" ] (role:
             builtins.head (lib.splitString " " config.systemd.services."homelab-fixture-${role}".serviceConfig.ExecStart)));
-        system.configurationRevision = revision;
       })
       (import (source + "/infra/tests/http-fixture.nix") {
         inherit revision;
@@ -110,6 +122,8 @@ let
           secret = "${fixturePaths}/synthetic-secret";
         };
       })
+    ] ++ lib.optionals (source != null && workload == "headless") [
+      (import (source + "/infra/tests/headless-fixture.nix") { inherit revision; })
     ];
   };
 in
@@ -125,12 +139,13 @@ if image then
     # Preseed the trusted source and common runtime closure for offline builds.
     additionalPaths = [
       (builtins.storePath (toString nixpkgs))
+    ] ++ lib.optionals includeHttp [
       pkgs.caddy
       pkgs.busybox
       (import ../tests/http-fixture-caddy.nix { inherit pkgs; })
     ];
   }
-else {
+else assert builtins.elem workload [ "http" "headless" ]; {
   system = system.config.system.build.toplevel;
-  fixture = system.config.system.build.httpFixture;
+  fixture = system.config.system.build.${if workload == "http" then "httpFixture" else "headlessFixture"};
 }

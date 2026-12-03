@@ -23,7 +23,11 @@ from homelab_qualification_resources import PROJECT, RUN_ID, capacity, claim, lo
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = ROOT / "infra/lab/qualification-system.nix"
 SHA = re.compile(r"[0-9a-f]{40}")
-FIXTURE_HOOK = "infra/tests/http-fixture-check.sh"
+FIXTURE_SELECTOR = "infra/tests/homelab-fixture"
+FIXTURE_HOOKS = {
+    "http": "infra/tests/http-fixture-check.sh",
+    "headless": "infra/tests/headless-fixture-check.sh",
+}
 REPOSITORY_CHECKS = {
     "npm-install": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund",
                     "--fetch-retries=1", "--fetch-timeout=20000"],
@@ -170,8 +174,21 @@ def nixpkgs_pin(lock):
     return {key: locked_input[key] for key in ("rev", "narHash")}
 
 
-def check_inputs(root, repository, target, revision, source_ref=None, base_ref=None):
-    require(target == "lab", "Only the lab HTTP fixture is enrolled for qualification")
+def fixture_workload(repository, revision):
+    entry = git(repository, "ls-tree", "-z", revision, "--", FIXTURE_SELECTOR)
+    if not entry:
+        return "http"
+    require(re.fullmatch(rb"100(?:644|755) blob [0-9a-f]{40}\t" + FIXTURE_SELECTOR.encode() + b"\0", entry),
+            "The tracked fixture selector must be a regular file")
+    value = git(repository, "show", f"{revision}:{FIXTURE_SELECTOR}")
+    for workload in FIXTURE_HOOKS:
+        if value == (workload + "\n").encode():
+            return workload
+    raise RuntimeError("The tracked fixture selector must contain exactly http or headless followed by a newline")
+
+
+def check_inputs(root, repository, target, revision, source_ref=None, base_ref=None, *, boot_recovery=False):
+    require(target == "lab", "Only lab is enrolled for qualification")
     require(SHA.fullmatch(revision) and git(repository, "cat-file", "-t", revision) == b"commit\n",
             "Use the full candidate Git commit SHA")
     source = base = integrated = None
@@ -180,14 +197,20 @@ def check_inputs(root, repository, target, revision, source_ref=None, base_ref=N
     baseline = read_json(root / "baseline.json")
     require(baseline["target"] == target, "Wrong accepted qualification target")
     accepted = baseline["revision"]
+    baseline_workload = None
     if accepted:
         require(SHA.fullmatch(accepted) and baseline["fixture"].startswith("/nix/store/")
                 and digest(Path(baseline["evidence"]).read_bytes()) == baseline["evidence_sha256"],
                 "Accepted baseline evidence is invalid")
+        baseline_workload = baseline.get("workload", "http")
+        require(baseline_workload == fixture_workload(repository, accepted),
+                "Accepted baseline workload differs from its Git commit")
+    candidate_workload = fixture_workload(repository, revision)
     baseline_lock = git(repository, "show", f"{accepted}:flake.lock") if accepted else None
     candidate_lock = git(repository, "show", f"{revision}:flake.lock")
     dependencies = git(repository, "show", f"{revision}:package-lock.json")
-    hook = git(repository, "show", f"{revision}:{FIXTURE_HOOK}")
+    hook_path = FIXTURE_HOOKS[candidate_workload]
+    hook = git(repository, "show", f"{revision}:{hook_path}")
     trusted = ["homelab-qualification.py", "homelab_qualification_guest.py", "homelab_qualification_report.py",
                "homelab_qualification_resources.py", "homelab_qualification_scans.py"]
     definitions = {name: digest((ROOT / "scripts" / name).read_bytes()) for name in trusted}
@@ -199,21 +222,29 @@ def check_inputs(root, repository, target, revision, source_ref=None, base_ref=N
         "allocation": {"owner_schema": 1, "network": "restricted-slirp", "slots": 1},
         "sources": {"scope": "exact Git candidate and accepted baseline", "definition": definitions},
         "nixpkgs-inputs": {"scope": "verified runner, baseline and candidate pins", "definition": definitions},
-        "build": {"fixture": "http", "definition": definitions},
+        "build": {"fixture": candidate_workload, "definition": definitions},
         "gitleaks": {"scope": "commits reachable from exact candidate", "definition": definitions},
-        "trivy": {"scope": ["npm lock", "HTTP fixture runtime"], "definition": definitions},
-        "fixture-hook": {"path": FIXTURE_HOOK, "sha256": digest(hook)},
-        "fresh-install": {"fixture": "http", "definition": definitions},
-        "fixture-suite": {"fixture": "http", "definition": definitions},
+        "trivy": {"scope": ["npm lock"] + (["HTTP fixture runtime"] if candidate_workload == "http" else []),
+                  "definition": definitions},
+        "fixture-hook": {"path": hook_path, "sha256": digest(hook)},
+        "fresh-install": {"fixture": baseline_workload or candidate_workload, "definition": definitions},
+        "fixture-suite": {"fixture": candidate_workload, "definition": definitions},
     })
     if accepted:
-        checks["upgrade"] = {"starting_revision": accepted, "definition": definitions}
+        checks["upgrade"] = {"starting_revision": accepted, "starting_workload": baseline_workload,
+                             "fixture": candidate_workload, "definition": definitions}
+    if boot_recovery:
+        require(accepted, "The failed boot drill requires an accepted baseline")
+        require(revision != accepted, "The failed boot drill requires a candidate distinct from the baseline")
+        checks["boot-recovery"] = {"starting_revision": accepted, "starting_workload": baseline_workload,
+                                   "method": "GRUB one-time boot and owned libvirt reset", "definition": definitions}
     return {
         "project": PROJECT, "target": target, "candidate": revision, "source": source, "base": base,
         "integrated": integrated, "accepted_baseline": accepted,
         "target_inputs": {
             "repository": str(repository), "source_ref": source_ref, "base_ref": base_ref,
             "baseline": baseline, "baseline_nixpkgs": nixpkgs_pin(baseline_lock) if baseline_lock else None,
+            "baseline_workload": baseline_workload, "candidate_workload": candidate_workload,
             "baseline_flake_lock_sha256": digest(baseline_lock) if baseline_lock else None,
             "candidate_flake_lock_sha256": digest(candidate_lock), "npm_lock_sha256": digest(dependencies),
             "candidate_nixpkgs": nixpkgs_pin(candidate_lock), "runner_nixpkgs": nixpkgs_pin((ROOT / "flake.lock").read_bytes()),
@@ -316,7 +347,10 @@ def run_checks(run, owner, repository, inputs):
     candidate = inputs["candidate"]
     accepted = inputs["accepted_baseline"]
     target = inputs["target_inputs"]
-    guest = Guest(run, owner, SYSTEM)
+    workload = target["candidate_workload"]
+    baseline_workload = target["baseline_workload"]
+    recovery = "boot-recovery" in inputs["check_definitions"]
+    guest = Guest(run, owner, SYSTEM, include_http="http" in (workload, baseline_workload), boot_recovery=recovery)
     candidate_lock = run.directory / "package-lock.json"
     candidate_lock.write_bytes(git(repository, "show", f"{candidate}:package-lock.json"))
 
@@ -332,7 +366,7 @@ def run_checks(run, owner, repository, inputs):
         return {"candidate": candidate, "accepted_baseline": accepted}
 
     run.checked("sources", stage_sources)
-    run.checked("fixture-hook", lambda: guest.check("fixture-hook", ["bash", FIXTURE_HOOK]))
+    run.checked("fixture-hook", lambda: guest.check("fixture-hook", ["bash", FIXTURE_HOOKS[workload]]))
     run.checked("gitleaks", lambda: gitleaks(run, repository, candidate))
     for name, arguments in REPOSITORY_CHECKS.items():
         forward = ("npm",) if name == "npm-install" else ()
@@ -343,12 +377,13 @@ def run_checks(run, owner, repository, inputs):
     marker = guest.seed_marker()
     boot = allocated["boot"]
     candidate_outputs = run.checked("build", lambda: guest.build(
-        "candidate", candidate, nixpkgs["candidate"]))
-    run.checked("trivy", lambda: trivy(run, candidate_lock, guest.stage_runtime(candidate_outputs["system"])))
+        "candidate", candidate, nixpkgs["candidate"], workload))
+    run.checked("trivy", lambda: trivy(run, candidate_lock,
+                                      guest.stage_runtime(candidate_outputs["system"]) if workload == "http" else None))
 
     first = accepted or candidate
     def install_fresh():
-        starting = (guest.build("baseline", accepted, nixpkgs["baseline"])
+        starting = (guest.build("baseline", accepted, nixpkgs["baseline"], baseline_workload)
                     if accepted else candidate_outputs)
         if accepted:
             require(starting["fixture"] == target["baseline"]["fixture"],
@@ -356,18 +391,22 @@ def run_checks(run, owner, repository, inputs):
         return guest.install("fresh", first, starting, boot, marker)
 
     fresh = run.checked("fresh-install", install_fresh)
+    installed = fresh
     if accepted:
         def upgrade():
             installed = guest.install("upgrade", candidate, candidate_outputs, fresh["boot_id"], marker)
             require(installed["root_uuid"] == fresh["root_uuid"], "Upgrade used a different root filesystem")
             return installed
 
-        run.checked("upgrade", upgrade)
-    run.checked("fixture-suite", guest.fixture_suite)
+        installed = run.checked("upgrade", upgrade)
+    run.checked("fixture-suite", lambda: guest.fixture_suite(workload))
+    if recovery:
+        run.checked("boot-recovery", lambda: guest.recover_failed_boot(fresh, installed))
 
 
 def qualify(root, repository, args):
-    inputs = check_inputs(root, repository, args.target, args.revision, args.source_ref, args.base_ref)
+    inputs = check_inputs(root, repository, args.target, args.revision, args.source_ref, args.base_ref,
+                          boot_recovery=args.boot_recovery)
     with claim(root, args.run_id, args.lease_seconds) as (directory, owner):
         run = Run(directory)
         previous_handlers = {sig: signal.signal(sig, lambda *_: setattr(run, "interrupted", True))
@@ -446,6 +485,8 @@ def main():
     qualify_parser.add_argument("run_id")
     qualify_parser.add_argument("--source-ref")
     qualify_parser.add_argument("--base-ref")
+    qualify_parser.add_argument("--boot-recovery", action="store_true",
+                                help="Rehearse a failed one-time boot and recover the accepted baseline")
     qualify_parser.add_argument("--lease-seconds", type=int, default=120, choices=range(5, 3601),
                                 metavar="SECONDS")
     cleanup_parser = commands.add_parser("cleanup")
@@ -459,6 +500,7 @@ def main():
     merge.add_argument("run_id")
     merge.add_argument("source_ref")
     merge.add_argument("base_ref")
+    merge.add_argument("--boot-recovery", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     root = root_directory()
@@ -481,7 +523,7 @@ def main():
             require(not cancellation(directory), "The review run was canceled")
             data = read_report(directory)
             expected = check_inputs(root, repository, args.target, data["inputs"]["candidate"],
-                                    args.source_ref, args.base_ref)
+                                    args.source_ref, args.base_ref, boot_recovery=args.boot_recovery)
             print(merge_review(repository, source_ref=args.source_ref, base_ref=args.base_ref,
                                directory=directory, expected_inputs=expected))
     return 0

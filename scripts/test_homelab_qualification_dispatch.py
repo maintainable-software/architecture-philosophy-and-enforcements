@@ -1,5 +1,6 @@
 import concurrent.futures
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -13,6 +14,99 @@ MODULE = Path(__file__).with_name("homelab-qualification.py")
 SPEC = importlib.util.spec_from_file_location("qualification_dispatch", MODULE)
 dispatch = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dispatch)
+
+
+class QualificationWorkloadTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "repository"
+        self.repo.mkdir()
+        self.selector = self.repo / dispatch.FIXTURE_SELECTOR
+        self.selector.parent.mkdir(parents=True)
+        for hook in dispatch.FIXTURE_HOOKS.values():
+            (self.repo / hook).write_text("exit 0\n")
+        for lock in ("flake.lock", "package-lock.json"):
+            (self.repo / lock).write_bytes((dispatch.ROOT / lock).read_bytes())
+        self.git("init", "--template=")
+        self.git("config", "user.name", "Qualification Test")
+        self.git("config", "user.email", "qualification@example.test")
+        self.git("config", "commit.gpgsign", "false")
+        self.baseline = self.commit("test: original HTTP fixture")
+
+    def git(self, *args):
+        return dispatch.git(self.repo, *args).decode().strip()
+
+    def commit(self, subject):
+        self.git("add", ".")
+        self.git("commit", "-m", subject)
+        return self.git("rev-parse", "HEAD")
+
+    def baseline_record(self, **fields):
+        observation = self.root / "observation"
+        observation.write_bytes(b"accepted release\n")
+        payload = {
+            "target": "lab",
+            "revision": self.baseline,
+            "fixture": "/nix/store/accepted-http",
+            "evidence": str(observation),
+            "evidence_sha256": hashlib.sha256(b"accepted release\n").hexdigest(),
+            **fields,
+        }
+        dispatch.write_json(self.root / "baseline.json", payload)
+
+    def test_candidate_workload_is_selected_from_git_independently_of_the_baseline(self):
+        self.baseline_record()
+        self.selector.write_text("headless\n")
+        candidate = self.commit("feat: run headless fixture")
+        self.selector.write_text("http\n")
+
+        inputs = dispatch.check_inputs(self.root, self.repo, "lab", candidate)
+
+        self.assertEqual(inputs["target_inputs"]["baseline_workload"], "http")
+        self.assertEqual(inputs["target_inputs"]["candidate_workload"], "headless")
+        self.assertEqual(inputs["check_definitions"]["fixture-hook"]["path"], "infra/tests/headless-fixture-check.sh")
+        self.assertEqual(inputs["check_definitions"]["trivy"]["scope"], ["npm lock"])
+        self.assertEqual(inputs["check_definitions"]["fresh-install"]["fixture"], "http")
+        self.assertEqual(inputs["check_definitions"]["upgrade"]["fixture"], "headless")
+
+    def test_baseline_workload_must_agree_with_the_accepted_commit(self):
+        self.baseline_record(workload="headless")
+
+        with self.assertRaisesRegex(RuntimeError, "Accepted baseline workload differs"):
+            dispatch.check_inputs(self.root, self.repo, "lab", self.baseline)
+
+    def test_tracked_selector_symlinks_are_rejected(self):
+        self.selector.symlink_to("headless")
+        candidate = self.commit("test: symlink selector")
+
+        with self.assertRaisesRegex(RuntimeError, "must be a regular file"):
+            dispatch.fixture_workload(self.repo, candidate)
+
+    def test_unknown_selector_values_are_rejected(self):
+        self.selector.write_text("unknown\n")
+        candidate = self.commit("test: unknown selector")
+
+        with self.assertRaisesRegex(RuntimeError, "must contain exactly http or headless"):
+            dispatch.fixture_workload(self.repo, candidate)
+
+    def test_failed_boot_drill_requires_an_accepted_baseline(self):
+        self.baseline_record(revision=None)
+
+        with self.assertRaisesRegex(RuntimeError, "drill requires an accepted baseline"):
+            dispatch.check_inputs(self.root, self.repo, "lab", self.baseline, boot_recovery=True)
+
+    def test_headless_marker_from_an_earlier_boot_is_rejected(self):
+        revision = "a" * 40
+        log = self.root / "marker.stdout"
+        log.write_text(f"{revision}\nprevious-boot\n")
+        run = Mock(directory=self.root)
+        guest = dispatch.Guest(run, {"ssh_port": 2222}, self.root / "system.nix", include_http=False)
+        guest.remote = Mock(return_value=(0, log))
+
+        with self.assertRaisesRegex(RuntimeError, "expected revision and current boot ID"):
+            guest.smoke_headless("upgrade", revision, "current-boot")
 
 
 class NixpkgsInputsTest(unittest.TestCase):

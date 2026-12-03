@@ -208,18 +208,22 @@ def _trivy_scan(run, scanner, mode, source, kind, report, options=()):
 def trivy(run, lockfile, runtime):
     coverage = {
         "npm": {"status": "unavailable", "target": "package-lock.json", "includes_development": True},
-        "proxy": {"status": "unavailable", "target": "Caddy executable"},
-        "http": {"status": "unsupported", "target": "BusyBox executable",
-                 "detail": "No Trivy advisory analyzer for the Nix-built BusyBox executable"},
         "nixos": {"status": "unsupported", "target": "NixOS package closure",
                   "detail": "Trivy has no NixOS package database analyzer"},
     }
+    if runtime is not None:
+        coverage.update({
+            "proxy": {"status": "unavailable", "target": "Caddy executable"},
+            "http": {"status": "unsupported", "target": "BusyBox executable",
+                     "detail": "No Trivy advisory analyzer for the Nix-built BusyBox executable"},
+        })
     result = {"scanner": "trivy", "policy": "Fixable HIGH or CRITICAL runtime findings block qualification",
-              "advisory_policy": "Download the database for each run and use that copy for both scans",
+              "advisory_policy": "Download the database for each run and use that copy for every scan",
               "coverage": coverage}
     try:
-        for component in ("proxy", "http"):
-            coverage[component].update({key: runtime[component][key] for key in ("store_path", "sha256")})
+        if runtime is not None:
+            for component in ("proxy", "http"):
+                coverage[component].update({key: runtime[component][key] for key in ("store_path", "sha256")})
         with tempfile.TemporaryDirectory(prefix="trivy-", dir=run.directory) as directory:
             scratch = Path(directory)
             cache = scratch / "cache"
@@ -231,12 +235,9 @@ def trivy(run, lockfile, runtime):
                                                          "--skip-version-check", "--disable-telemetry"])
             result["advisory_database"] = _advisory_metadata(cache / "db" / "metadata.json", datetime.now(timezone.utc))
 
-            lock_input = scratch / "package-lock.json"
-            proxy_input = scratch / "caddy"
-            scans = (
-                ("npm", "fs", Path(lockfile), lock_input, "npm", ("--include-dev-deps",)),
-                ("proxy", "rootfs", Path(runtime["proxy"]["binary"]), proxy_input, "gobinary", ()),
-            )
+            scans = [("npm", "fs", Path(lockfile), scratch / "package-lock.json", "npm", ("--include-dev-deps",))]
+            if runtime is not None:
+                scans.append(("proxy", "rootfs", Path(runtime["proxy"]["binary"]), scratch / "caddy", "gobinary", ()))
             errors = []
             for component, mode, source, target, kind, options in scans:
                 report = run.directory / f"trivy-{component}.json"
@@ -260,7 +261,7 @@ def trivy(run, lockfile, runtime):
                 raise Unavailable("; ".join(errors))
     except (KeyError, AttributeError, OSError, TypeError, ValueError, Unavailable) as error:
         raise _failure(result, "unavailable", str(error)) from error
-    blockers = coverage["npm"]["blocking_findings"] + coverage["proxy"]["blocking_findings"]
+    blockers = [finding for component in coverage.values() for finding in component.get("blocking_findings", ())]
     if blockers:
         identifiers = ", ".join(f"{finding['VulnerabilityID']} ({finding['PkgID']})" for finding in blockers)
         raise _failure(result, "failed", "Trivy detected fixable HIGH or CRITICAL runtime findings: " + identifiers)

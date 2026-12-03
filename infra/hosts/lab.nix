@@ -1,4 +1,4 @@
-{ lib, pkgs, homelabEnrollment, homelabInventory, homelabRevision, ... }:
+{ lib, pkgs, homelabEnrollment, homelabInventory, homelabRevision, homelabWorkload, ... }:
 let
   activation = pkgs.writeScriptBin "homelab-activate" (
     builtins.replaceStrings
@@ -12,10 +12,14 @@ in
   imports = [
     ../modules/installed-boot.nix
     ../modules/installed-access.nix
-    (import ../tests/http-fixture.nix {
-      target = import ../targets/lab/http-fixture.nix { inventory = homelabInventory; };
-      revision = homelabRevision;
-    })
+    (if homelabWorkload == "http" then
+      import ../tests/http-fixture.nix {
+        target = import ../targets/lab/http-fixture.nix { inventory = homelabInventory; };
+        revision = homelabRevision;
+      }
+    else
+      assert homelabWorkload == "headless";
+      import ../tests/headless-fixture.nix { revision = homelabRevision; })
   ];
   # Observable OS-only generation B; accepted generation A used 10.
   boot.kernel.sysctl."vm.swappiness" = 20;

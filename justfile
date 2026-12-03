@@ -68,3 +68,31 @@ qualification-integrate source_ref base_ref:
 # Advance the local review base using current passing qualification evidence.
 qualification-merge target run_id source_ref base_ref:
     @python3 scripts/homelab-qualification.py merge "$@"
+
+# Register an isolated local release repository and adopt the enrolled baseline.
+release-init target repository governed_start ca:
+    @python3 -B scripts/homelab-release.py init "$@"
+
+# Advance the registered main using the latest passing integrated review.
+release-merge target run_id source_ref:
+    @python3 -B scripts/homelab-release.py merge "$@"
+
+# Recheck and retry an exact qualified release.
+promote target revision run_id:
+    @python3 -B scripts/homelab-release.py promote "$@"
+
+# Observe the actual enrolled guest and compare it with the release record.
+release-status target:
+    @python3 -B scripts/homelab-release.py status "$@"
+
+# Verify the expected revision using its own read-only workload check.
+smoke target revision:
+    @python3 -B scripts/homelab-release.py smoke "$@"
+
+# Manually recover the previous compatible release and hold automation.
+rollback-previous target reason="Manual recovery requested":
+    @python3 -B scripts/homelab-release.py rollback "$@"
+
+# Clear a recovered hold after validating a fresh qualification on corrected main.
+release-resume target run_id:
+    @python3 -B scripts/homelab-release.py resume "$@"
