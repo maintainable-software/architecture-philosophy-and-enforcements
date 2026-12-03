@@ -158,6 +158,9 @@ def main(action, request):
         return {"quiescent": status in ("inactive", "failed"), "unit_state": status}
     home = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".homelab-release"
     private_directory(home)
+    if action == "retain-tooling":
+        root_output(str(ROOT), home / ("tooling-" + ROOT.name))
+        return {"retained": True}
     if action == "prepare":
         return prepare(request, home)
     if action == "verify":

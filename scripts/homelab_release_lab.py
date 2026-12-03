@@ -90,6 +90,7 @@ class Lab:
 
     def install(self):
         import_tooling(self.peer, self.source)
+        require(self.builder("retain-tooling", {})["retained"], "Builder did not root trusted tooling")
 
     def adopt(self, repository):
         baseline = read_json(self.state / "qualifications/baseline.json")
@@ -111,8 +112,7 @@ class Lab:
         revision = baseline["revision"]
         return dict(target="lab", revision=revision, workload="http", adopted=True, **paths,
                     system_nar_hash=hashes["system"], fixture_nar_hash=hashes["fixture"],
-                    locks={field: sha256(git.file(revision, name)) for field, name in
-                           (("candidate_flake_lock_sha256", "flake.lock"), ("npm_lock_sha256", "package-lock.json"))},
+                    locks={"candidate_flake_lock_sha256": sha256(git.file(revision, "flake.lock"))},
                     evidence={"imported": str(evidence), "imported_sha256": sha256(raw)}, baseline=None)
 
     def observe(self):

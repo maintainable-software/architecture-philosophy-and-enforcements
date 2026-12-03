@@ -14,7 +14,10 @@ import sys
 import tempfile
 import uuid
 
-from homelab_disk_state import canonical, operation_context, outside_checkout, private, read_json, require, state_directory, write_json
+from homelab_disk_state import (
+    canonical, operation_context, outside_checkout, private, read_json, require, state_directory, sync_directory,
+    write_json,
+)
 from homelab_qualification_report import read_report
 from homelab_qualification_resources import RUN_ID, locked
 from homelab_release import ReleaseController, target_lock
@@ -98,9 +101,7 @@ def register(state, args):
                       ca_sha256=sha256(ca.read_bytes()), anchor=anchor(evidence), python=sys.executable,
                       environment={key: value for key, value in os.environ.items() if key in
                                    ("PATH", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE")})
-    if source != config["tooling"]:
-        config["hook_tooling"] = config.get("hook_tooling", config["tooling"])
-        config.update(tooling=source, commit=commit)
+    config.update(tooling=source, commit=commit)
     link = directory / ("tooling-" + commit)
     if not link.is_symlink():
         command(["nix-store", "--add-root", link, "--indirect", "--realise", source], stdout=subprocess.DEVNULL)
@@ -154,13 +155,18 @@ class Command:
         with target_lock(self.state, "lab"):
             lab.install()
             write_json(self.directory / "config.json", self.config)
+            link = self.directory / "current-tooling"
+            replacement = self.directory / ("current-" + uuid.uuid4().hex)
+            replacement.symlink_to(self.config["tooling"])
+            os.replace(replacement, link)
+            sync_directory(self.directory)
         controller = self.controller(live=lab)
         accepted = None if controller.state_path.exists() else lab.adopt(self.repository)
         result = controller.initialize(self.config["start"], accepted)
         directory = self.directory / "hooks"
         for name in ("pre-receive", "post-receive"):
             script = directory / name
-            hook_config = dict(self.config, tooling=self.config.get("hook_tooling", self.config["tooling"]))
+            hook_config = dict(self.config, tooling=str(link))
             data = ("#!" + shutil.which("bash") + "\nexec "
                     + shlex.join(launcher(hook_config, name)) + "\n")
             if script.exists():
@@ -238,14 +244,20 @@ class Command:
             require(result.stdout.strip() == revision and revision != previous, "Merge gate did not update main")
             return {"revision": revision, "event": self.queue(previous, revision, MAIN)}
 
-    def close_review(self, ref):
-        for directory in (self.state / "qualifications").iterdir():
-            if not (directory / "report.json").is_file():
-                continue
-            data = read_report(directory)
-            inputs = data["inputs"]["target_inputs"]
-            if inputs["repository"] == str(self.repository) and inputs["source_ref"] == ref and data["status"] == "in_progress":
-                self.run_qualification("cleanup", directory.name)
+    def close_review(self, ref, old):
+        with target_lock(self.state, "lab"):
+            updated = command(["git", "-C", self.repository, "for-each-ref", "--format=%(refname)", ref],
+                              text=True, capture_output=True).stdout.splitlines()
+            if ref in updated:
+                return
+            for directory in (self.state / "qualifications").iterdir():
+                if not (directory / "report.json").is_file():
+                    continue
+                data = read_report(directory)
+                inputs = data["inputs"]["target_inputs"]
+                if (inputs["repository"] == str(self.repository) and inputs["source_ref"] == ref
+                        and data["inputs"]["source"] == old and data["status"] == "in_progress"):
+                    self.run_qualification("cleanup", directory.name)
 
     def event(self, event_id):
         require(EVENT.fullmatch(event_id), "Invalid receive event")
@@ -263,7 +275,7 @@ class Command:
                 if drill.exists() and read_json(drill) == {"action": "boot-recovery", "revision": revision}:
                     extra.append("--boot-recovery")
             elif event["kind"] == "review-close":
-                self.close_review(event["ref"])
+                self.close_review(event["ref"], event["old"])
                 return self.event_result(directory, event, "review-closed")
             else:
                 qual = qualification()
