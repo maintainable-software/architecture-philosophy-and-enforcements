@@ -264,13 +264,16 @@ after a loss of contact. The release controller holds an unresolved outcome.
 just release-status lab
 just smoke lab "$EXPECTED"
 just promote lab "$REVISION" "$PASSING_RUN_ID"
+just release-retry-unstarted lab "$REVISION" "$PASSING_RUN_ID"
 just rollback-previous lab "Reason for recovery"
 just release-resume lab "$CORRECTED_RUN_ID"
 just promote lab "$CORRECTED_REVISION" "$CORRECTED_RUN_ID"
 ```
 
 Resume requires a passing rehearsal for corrected main against the recovered
-baseline. The retained enrolled disk and marker identify the compatible
+baseline. A retry of a held tagged candidate requires the original passing
+report, the unchanged pinned pre-activation observation and builder evidence
+that it never issued the switch. The retained enrolled disk and marker identify the compatible
 stateless fixtures. A tracked `infra/tests/homelab-fixture` selects `http` or
 `headless` on a newline-terminated line. Historical HTTP revisions omit it.
 Headless smoke reads the running unit's revision and boot ID over pinned SSH.
