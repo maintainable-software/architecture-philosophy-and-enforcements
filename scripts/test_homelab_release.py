@@ -1,23 +1,28 @@
 """Release decisions against pushed Git refs, private reports and a simulated target."""
 
 import base64
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from homelab_disk_state import read_json, write_json
 from homelab_qualification_report import Report, read_report
 from homelab_release import ReleaseController
 from homelab_release_git import ReleaseError
+from homelab_release_lab import ROOT, RUNTIME_SOURCES, verify_runtime_sources
 
 
 QUALIFICATION = runpy.run_path(str(Path(__file__).with_name("homelab-qualification.py")))
+RELEASE_CLI = runpy.run_path(str(Path(__file__).with_name("homelab-release.py")))
 REMOVED = {"guest_absent": True, "disk_absent": True}
 FIXTURE_NAR = "sha256-" + base64.b64encode(bytes(32)).decode()
 SYSTEM_NAR = "sha256-" + base64.b64encode(bytes([1]) * 32).decode()
@@ -216,6 +221,77 @@ class ReleasePolicyTests(unittest.TestCase):
         accepted = read_json(self.qualifications / "baseline.json")
         self.assertEqual(accepted["revision"], self.baseline)
 
+    def test_registered_main_uses_the_locked_review_gate_and_queues_the_tested_merge(self):
+        source_ref = "refs/heads/review/controlled"
+        base_ref = "refs/heads/main"
+        source = self.commit("fix: route a qualified review into main")
+        self.git(self.checkout, "push", "origin", f"HEAD:{source_ref}")
+        base_source, base, integrated = QUALIFICATION["review"](self.origin, source_ref, base_ref)
+        self.assertEqual((base_source, base), (source, self.baseline))
+        inputs = QUALIFICATION["check_inputs"](self.qualifications, self.origin, "lab", integrated, source_ref, base_ref)
+        directory = self.qualifications / "merge"
+        directory.mkdir(mode=0o700)
+        report = Report(directory, inputs, inputs["check_definitions"])
+        for check in inputs["check_definitions"]:
+            report.record(check, "passed")
+        self.assertEqual(report.finish(REMOVED), "passed")
+        self.origin.chmod(0o700)
+        release_dir = self.state / "releases/lab"
+        config = dict(repository=self.controller.git.identity(), start=self.baseline, environment={},
+                      tooling=str(ROOT), python=sys.executable)
+        write_json(release_dir / "config.json", config)
+        (release_dir / "events").mkdir(mode=0o700)
+
+        with patch.dict(QUALIFICATION["main"].__globals__, {"root_directory": lambda: self.qualifications}):
+            with patch.dict(os.environ, {"HOMELAB_QUALIFICATION_REPOSITORY": str(self.origin)}):
+                with patch.object(sys, "argv", ["qualification", "merge", "lab", "merge", source_ref, base_ref]):
+                    with self.assertRaisesRegex(RuntimeError, "Use release-merge"):
+                        QUALIFICATION["main"]()
+        self.assertEqual(self.main(), self.baseline)
+
+        coordinator = RELEASE_CLI["Command"](self.state, config)
+        actual_popen = subprocess.Popen
+
+        def start_child(argv, *args, **kwargs):
+            if "event" in argv and str(ROOT / "scripts/homelab-release.py") in argv:
+                return Mock()
+            return actual_popen(argv, *args, **kwargs)
+
+        with patch("subprocess.Popen", side_effect=start_child):
+            result = coordinator.merge("merge", source_ref)
+        self.assertEqual(self.main(), integrated)
+        self.assertEqual(result["revision"], integrated)
+        event = read_json(release_dir / "events" / result["event"] / "event.json")
+        self.assertEqual((event["kind"], event["old"], event["revision"], event["status"]),
+                         ("main", self.baseline, integrated, "queued"))
+
+    def test_promotion_rejects_changed_fixture_runtime_sources(self):
+        sources = {f"infra/tests/{name}": (ROOT / "infra/tests" / name).read_text()
+                   for names in RUNTIME_SOURCES.values() for name in names}
+        matching = self.commit("test: stage trusted fixture sources", sources)
+        self.push()
+        for workload in ("http", "headless"):
+            verify_runtime_sources(self.controller.git, matching, workload)
+        changed_path = "infra/tests/http-fixture-caddy.patch"
+        altered = self.commit("fix: change the fixture runtime without changing its payload",
+                              {changed_path: sources[changed_path] + "\n"})
+        self.push()
+        with self.assertRaisesRegex(RuntimeError, "Qualified runtime differs.*http-fixture-caddy.patch"):
+            verify_runtime_sources(self.controller.git, altered, "http")
+
+    def test_mutation_reports_a_hold_to_the_shell_but_read_only_status_succeeds(self):
+        release_dir = self.state / "releases/lab"
+        write_json(release_dir / "config.json", {"tooling": str(ROOT)})
+        command = Mock()
+        command.journal.return_value = {"status": "held"}
+        command.status.return_value = {"status": "held"}
+        command.journaled.return_value = {"status": "held"}
+        main = RELEASE_CLI["main"]
+        with patch.dict(main.__globals__, {"state_directory": lambda: self.state, "Command": Mock(return_value=command)}):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["promote", "lab", self.baseline, "held"]), 1)
+                self.assertEqual(main(["status", "lab"]), 0)
+                self.assertEqual(main(["journaled", "promote", self.baseline, "held"]), 0)
     def test_scoped_fix_to_flake_lock_promotes_exact_tested_tip_with_tag_before_activation(self):
         candidate = self.commit("fix(nix): update pinned nixpkgs", {"flake.lock": flake_lock("b")})
         self.assertEqual(self.git(self.checkout, "diff", "--name-only", self.baseline, candidate), "flake.lock")

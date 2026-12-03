@@ -221,7 +221,8 @@ integration SHA to `just qualify lab REV RUN_ID --source-ref SOURCE_REF
 --base-ref BASE_REF`. A changed review pair cancels its predecessor.
 `just qualification-merge lab RUN_ID SOURCE_REF BASE_REF` verifies the current
 pair and evidence, then updates the base through a Git ref transaction. The
-test base branch must be outside any checkout.
+test base branch must be outside any checkout. Use `release-merge` for the
+registered fixture repository's main.
 
 On review closure, run `just cleanup RUN_ID`. After runner loss,
 `just qualification-reap` reclaims abandoned attempts after their lease
@@ -280,6 +281,8 @@ The retained enrolled disk and marker identify the compatible stateless
 fixtures. A tracked `infra/tests/homelab-fixture` selects `http` or
 `headless` on a newline-terminated line. Historical HTTP revisions omit it.
 Headless smoke reads the running unit's revision and boot ID over pinned SSH.
+Promotion compares the candidate fixture's runtime definitions with the
+registered trusted definitions before building the production system.
 Run `just qualify lab REV RUN_ID --boot-recovery` to include the disposable
 GRUB failure and recovery drill with an accepted baseline.
 
