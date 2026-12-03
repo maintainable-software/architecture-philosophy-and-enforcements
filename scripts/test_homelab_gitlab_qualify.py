@@ -50,6 +50,24 @@ class GitLabQualificationTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "No passing qualification for these inputs"):
             controller.verify_result(self.directory, other)
 
+    def test_requires_both_baseline_and_candidate_https_bodies_for_an_upgrade(self):
+        baseline = "b" * 40
+        expected = {"candidate": SHA, "accepted_baseline": baseline,
+                    "check_definitions": {"fresh-install": {}, "upgrade": {}}}
+        report = Report(self.directory, expected, ["fresh-install", "upgrade"])
+        for check, prefix, revision in (("fresh-install", "fresh", baseline), ("upgrade", "upgrade", SHA)):
+            path = self.directory / f"{prefix}-https-0.stdout"
+            path.write_text(revision + "\n")
+            path.chmod(0o600)
+            report.record(check, "passed", workload="http", revision=revision, https_response=path.name)
+        teardown = {"guest_absent": True, "disk_absent": True}
+        write_json(self.directory / "teardown.json", teardown)
+        report.finish(teardown)
+        controller.verify_result(self.directory, expected)
+        (self.directory / "upgrade-https-0.stdout").write_text(baseline + "\n")
+        with self.assertRaisesRegex(RuntimeError, "during upgrade"):
+            controller.verify_result(self.directory, expected)
+
     def test_rejects_a_ref_or_path_in_the_request_before_accessing_host_state(self):
         with patch.object(controller, "operator_directory") as state:
             for job, revision in (("../request", SHA), ("41", "main"), ("41", "@" + SHA)):

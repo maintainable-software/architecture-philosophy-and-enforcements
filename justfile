@@ -61,6 +61,10 @@ cleanup run_id:
 qualification-reap:
     @python3 scripts/homelab-qualification.py reap
 
+# Activate an exact, qualified GitLab HTTP release on its dedicated persistent VM.
+gitlab-deploy job_id revision:
+    @bash scripts/homelab-gitlab-deploy.sh "$@"
+
 # Produce a local test integration commit without advancing the base.
 qualification-integrate source_ref base_ref:
     @python3 scripts/homelab-qualification.py integrate "$@"

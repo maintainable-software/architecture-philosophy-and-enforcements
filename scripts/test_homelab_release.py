@@ -150,6 +150,12 @@ class ReleasePolicyTests(unittest.TestCase):
     def new_controller(self):
         return ReleaseController(self.state, self.origin, "lab", self.lab, self.expected_inputs)
 
+    def test_qualification_cannot_fall_back_to_a_fresh_install_after_acceptance(self):
+        self.controller.verify_qualification_baseline()
+        write_json(self.qualifications / "baseline.json", {"target": "lab", "revision": None})
+        with self.assertRaisesRegex(ReleaseError, "differs from accepted release history"):
+            self.controller.verify_qualification_baseline()
+
     def expected_inputs(self, revision, _workload):
         return QUALIFICATION["check_inputs"](self.qualifications, self.origin, "lab", revision)
 

@@ -6,7 +6,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Local infrastructure acceptance passed on 2026-12-03.** Milestones M1–M6 and all seven acceptance cases have recorded passing evidence. After the corrected local fixture release was promoted, the builder and app cold-booted from their enrolled disks. Read-only checks verified their generations, persistent state and the serving release. The [current checkpoint](PROGRESS.homelab.md) identifies the tested revisions and evidence index. Preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. The local lab plays the production role in rehearsals.
 
-On 2026-12-03 the company GitLab project runner passed checkout and then requested [disposable qualification](#disposable-qualification) for an exact pipeline commit. The workstation controller verified the SHA over HTTPS, confirmed guest and disk removal, and returned success to GitLab. The next GitLab integration step is promotion to a persistent test target with an agreed baseline. See the [checkpoint](PROGRESS.homelab.md) for job evidence and `../gitlab-runner-lab/README.md` on the workstation for repeat-run instructions. A real production host, public DNS and provider-specific networking can be introduced separately.
+**Persistent GitLab deployment passed on 2026-12-03.** The workstation installed the GitLab HTTP fixture on its own test VM at `bd2e8fd0`. [GitLab job #516838](https://gitlab.interactive-pioneers.com/jgsalomon/test-project/-/jobs/516838) rehearsed the upgrade to `9917d03c` and confirmed disposable cleanup. The operator then promoted that exact commit to the same persistent disk. Independent pinned HTTPS returned 200 and the full new SHA. The [checkpoint](PROGRESS.homelab.md) records the release evidence. Use the [deployment runbook](#persistent-gitlab-http-deployment) for a subsequent release.
 
 [Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run)
 
@@ -43,6 +43,7 @@ virsh --readonly -c qemu:///system pool-list --all
 | **Workstation** | Owns the project-scoped libvirt network, domain definitions, virtual disks, bootstrap media, operator trust records and an independently accessible recovery kit. Starts the builder from zero. Sends an exact Git revision to the builder. |
 | **Builder VM** (`builder.lab.test`) | Has its own Linux filesystem, Git checkout and Nix store. Builds and retains releases, runs disposable tests and drives deployments over verified SSH. A restricted SFTP account serves an encrypted Restic repository on a separate persistent volume for recovery drills. |
 | **Application VM** (`app.lab.test`, target `lab`) | The existing hostname and target name identify the persistent deployment guest. It has its own bootloader, kernel, Nix store, identity and disk. Its selected workload configuration determines which services and ports exist. Give it no mounted checkout, host Nix store, shared folder or hypervisor control socket. |
+| **GitLab test target** (`gitlab-http.test`) | The workstation controller deploys the private GitLab HTTP fixture here. The VM retains its disk across releases. The runner requests disposable qualification and the operator controls promotion. See [Persistent GitLab HTTP deployment](#persistent-gitlab-http-deployment). |
 | **Disposable guests** | The builder starts small NixOS VMs for fast system tests. A separate blank disk on a real libvirt guest exercises remote installation and recovery. The persistent lab retains its data between ordinary releases. |
 
 Use a named private NAT network with outbound access for the builder. Use stable MAC reservations and local DNS. A reasonable initial choice is `192.168.100.0/24` with the builder at `.10` and app at `.20`. Inspect LAN, VPN, and libvirt routes first and choose an unused subnet. Parameterize it in the lab inventory. Verify name resolution from the builder and from the workstation browser. A lab-specific resolver or two local host entries suffice for the workstation. There is no need to open a home router port.
@@ -156,7 +157,7 @@ Validate the messages that enter main history, including the final subject when 
 
 ## Operator commands
 
-Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The OS build and deployment recipes dispatch to the builder. Scripts accept explicit inputs, run noninteractively and report meaningful exit status. The GitLab project runner already requests [disposable HTTP qualification](#disposable-qualification) through the workstation controller. Persistent promotion from GitLab still requires a selected test target and an agreed baseline in the GitLab snapshot history.
+Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The enrolled app's OS build and deployment recipes dispatch to the builder. The GitLab project runner requests [disposable HTTP qualification](#disposable-qualification). A workstation operator can [deploy the qualified commit to the GitLab test target](#persistent-gitlab-http-deployment).
 
 The current OS-only builder entrypoints are `just builder-release lab REV` and
 `just test-infra REV`. Both use the enrolled operator credential and existing
@@ -232,8 +233,11 @@ The disposable guest uses 2 vCPUs and 3.5 GiB RAM. With the runner VM
 already up, the controller requires 5.5 GiB of available host memory and
 20 GiB free on the filesystem holding its state.
 
-Each new qualifying job runs a fresh install with a null baseline. Its
-private report and HTTPS response are
+Before the GitLab test target has an accepted baseline, the job exercises
+a fresh install of the candidate. Once the target has an accepted release,
+the job installs that baseline, upgrades the same disposable disk to the
+candidate and verifies the SHA over pinned HTTPS after each boot.
+The private report and HTTPS responses are
 under `${XDG_STATE_HOME:-$HOME/.local/state}/gitlab-runner-lab/qualification-controller/nixos-homelab/qualifications/gitlab-JOB_ID/`.
 Success requires the HTTPS response body to equal the SHA plus a newline and
 both `guest_absent` and `disk_absent` to be true in `teardown.json`. A GitLab
@@ -272,6 +276,57 @@ suite_python=$(nix build --no-link --print-out-paths --impure --expr '
   in pkgs.python3.withPackages (p: [ p.libvirt-python p.markdown-it-py p.pyyaml ])')
 PATH="$suite_python/bin:$PATH" python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
+
+### Persistent GitLab HTTP deployment
+
+The workstation owns the `nixos-gitlab-http` domain on `qemu:///session`.
+It boots from its own disk and exposes SSH and HTTPS through loopback port
+forwards. Its SSH host key, pinned test certificate, disk identity and release
+history live under the GitLab controller's private state directory. The
+enrolled `app.lab.test` VM continues to use the ordinary homelab controller.
+
+Run the following from the trusted `project-setup` checkout inside
+`nix develop`. Supply the numeric ID of the passing `qualify-http` job and
+the full SHA of its `main` pipeline. The CI job can request qualification.
+The operator issues deployment separately.
+
+```sh
+controller_state="${XDG_STATE_HOME:-$HOME/.local/state}/gitlab-runner-lab/qualification-controller"
+XDG_STATE_HOME="$controller_state" bash scripts/homelab-operation.sh status
+just gitlab-deploy "$JOB_ID" "$SHA"
+```
+
+The first deployment verifies its fresh-install report and confirmed
+disposable teardown. The controller builds the same immutable fixture for
+the persistent VM, boots it, and checks its revision over pinned HTTPS.
+The commit accepted on this first boot establishes the start of governed history.
+The HTTP runtime definitions must match the controller's trusted copies.
+The persistent smoke check requires HTTP 200 and the full SHA followed by
+a newline. To read both independently, use the loopback port and the
+one-year fixture certificate issued at enrollment.
+
+```sh
+target_dir="$controller_state/persistent-target"
+port=$(jq -er .https_port "$target_dir/owner.json")
+curl -q --noproxy '*' --proto '=https' --cacert "$target_dir/assets/fixture.crt" \
+  --connect-to "gitlab-http.test:443:127.0.0.1:$port" --max-time 10 --silent --show-error \
+  --write-out 'HTTP %{response_code}\n' https://gitlab-http.test/
+```
+
+For an update, the job must have rehearsed the upgrade from the target's
+current accepted baseline. The controller rechecks `main`, the qualifying commit range,
+the report and the retained build before activation. It records the
+immutable `release/gitlab-http/<sha>` tag in its workstation mirror
+(`source.git`). After the new boot passes smoke, the controller retains the
+previous release and publishes the new accepted baseline.
+
+The returned acceptance record links the release manifest, observed boot,
+and HTTPS response. Read `nixos-homelab/releases/lab/state.json` and
+`nixos-homelab/qualifications/gitlab-JOB_ID/report.json` under
+`$controller_state` to compare accepted and tested revisions. For an
+interrupted deployment, inspect the isolated journal, target domain, boot
+and release record before reconciling the recorded operation. Keep its VM
+disk, identity files, image root and release history together.
 
 ### Local fixture releases
 

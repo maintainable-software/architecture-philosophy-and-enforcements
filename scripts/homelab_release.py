@@ -110,7 +110,7 @@ class ReleaseController:
         self.qualifications = self.root / "qualifications"
         self.baseline_path = self.qualifications / "baseline.json"
         self.target = target
-        self.git = ReleaseGit(repository)
+        self.git = repository if isinstance(repository, ReleaseGit) else ReleaseGit(repository)
         self.adapter = adapter
         self.expected_inputs = expected_inputs
 
@@ -222,7 +222,8 @@ class ReleaseController:
             revision, workload = accepted.get("revision"), accepted.get("workload")
             manifest = _artifacts(accepted, self.target, revision, workload)
             self.git.require_ancestor(revision, tip)
-            require(baseline is None or (baseline.get("target"), baseline.get("revision"),
+            first_install = baseline == {"target": self.target, "revision": None} and governed_start == revision
+            require(baseline is None or first_install or (baseline.get("target"), baseline.get("revision"),
                                          baseline.get("workload", "http"), baseline.get("fixture"))
                     == (self.target, revision, workload, manifest["fixture"]),
                     "Adoption differs from the existing accepted qualification baseline")
@@ -243,6 +244,11 @@ class ReleaseController:
             if state["pending"] and state["pending"]["phase"] == "activating":
                 return self._result("reconciliation-required", state)
             return self._result("ready", state)
+
+    def verify_qualification_baseline(self):
+        with target_lock(self.root, self.target):
+            require(self._baseline() == self._accepted_baseline(self._load()),
+                    "Qualification baseline differs from accepted release history; reconcile the deployment")
 
     def _qualification(self, state, revision, run_id, workload):
         try:

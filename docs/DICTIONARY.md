@@ -67,6 +67,14 @@ anywhere in `docs/`.
 
 ## Repository Concepts
 
+### Accepted Baseline
+
+The [release revision](#release-revision) the controller last verified on a
+persistent target. The next qualification installs that revision in a
+[disposable guest](#disposable-guest) and rehearses the upgrade to the
+candidate. A first installation has an empty baseline. The controller
+records the installed revision after the target passes its live smoke check.
+
 ### Application Role
 
 A first-level module that owns one application responsibility, such as
@@ -191,6 +199,15 @@ a conceptual module, an application role, or a documented technical exception.
 For example, with `src/` as the root, `src/ordering/` is first-level and
 `src/ordering/submit-order/` is inside that module.
 
+### GitLab Test Target
+
+The persistent workstation VM used to deploy the private GitLab project's
+HTTP fixture. It has its own disk, SSH identity, HTTPS certificate and
+[accepted baseline](#accepted-baseline). The [application server](#application-server)
+has a separate release history. The project runner requests qualification
+in a [disposable guest](#disposable-guest), and an operator promotes the
+qualified commit to the GitLab test target.
+
 ### Global Docs
 
 The canonical documentation files under `docs/` that define repository-wide
@@ -264,6 +281,8 @@ The workstation's persistent record of changes to the [homelab](#homelab).
 Each run has an ID, an intended change, and space to record what actually
 happened and where the evidence is kept. The same operator can inspect the
 latest run from a fresh checkout with `bash scripts/homelab-operation.sh status`.
+The [GitLab test target](#gitlab-test-target) keeps its journal under the
+runner's private controller state directory.
 An interrupted run goes through [reconciliation](#reconciliation).
 
 ### OS Generation
@@ -302,11 +321,12 @@ fixture records from a scheduled snapshot onto a blank disk and verify their che
 
 ### Release Revision
 
-The exact Git commit the [builder](#builder) receives as source for a release.
-A candidate is the revision selected for installation or update. The commands
-that perform the deployment can come from their own revision. For example,
-command revision C fixed activation of OS candidate B, so the app server
-booted B.
+The exact Git commit selected as the source for an installation or update.
+The [builder](#builder) receives this commit for the enrolled app. For the
+[GitLab test target](#gitlab-test-target), the workstation fetches it from
+the fixture project's `main`. The deployment commands can come from their
+own revision. For example, command revision C fixed activation of OS
+candidate B, so the app server booted B.
 
 ### Skill
 
