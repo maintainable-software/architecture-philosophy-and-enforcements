@@ -144,11 +144,11 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(list(stage.iterdir()), [])
         self.assertEqual(self.records.read_bytes(), SEED)
 
-    def test_partial_export_cannot_present_a_complete_stage_or_return_success(self):
+    def test_partial_export_simulates_a_successful_producer_leaving_an_incomplete_stage(self):
         self.cli("seed")
         (self.controls / "export-mode").write_text("partial\n")
         stage = self.new_stage()
-        self.expect_failure("export stopped after writing records", "export", stage)
+        self.cli("export", stage)
         self.assertEqual([entry.name for entry in stage.iterdir()], ["records"])
         self.assertEqual((stage / "records").read_bytes(), SEED)
 

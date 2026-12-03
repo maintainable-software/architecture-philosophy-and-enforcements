@@ -266,7 +266,9 @@ class Fixture:
                 raise ValueError("fixture export failed by drill request")
             write_new_file(stage / "records", records)
             if mode == b"partial\n":
-                raise ValueError("fixture export stopped after writing records by drill request")
+                # The drill simulates a producer that returns success early.
+                sync_directory(stage)
+                return
             write_new_file(stage / "format", format_bytes)
             sync_directory(stage)
 
