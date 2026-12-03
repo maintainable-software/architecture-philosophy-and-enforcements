@@ -88,6 +88,7 @@
         lab-firmware = pkgs.OVMF.fd;
         builder-system = builder.config.system.build.toplevel;
         lab-system = lab.config.system.build.toplevel;
+        http-fixture = lab.config.system.build.httpFixture;
         homelab-os = mkOSRunner { };
       };
 

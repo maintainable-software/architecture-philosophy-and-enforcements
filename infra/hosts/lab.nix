@@ -1,4 +1,4 @@
-{ lib, pkgs, homelabEnrollment, ... }:
+{ lib, pkgs, homelabEnrollment, homelabInventory, homelabRevision, ... }:
 let
   activation = pkgs.writeScriptBin "homelab-activate" (
     builtins.replaceStrings
@@ -9,7 +9,14 @@ let
   );
 in
 {
-  imports = [ ../modules/installed-boot.nix ../modules/installed-access.nix ];
+  imports = [
+    ../modules/installed-boot.nix
+    ../modules/installed-access.nix
+    (import ../tests/http-fixture.nix {
+      target = import ../targets/lab/http-fixture.nix { inventory = homelabInventory; };
+      revision = homelabRevision;
+    })
+  ];
   # Observable OS-only generation B; accepted generation A used 10.
   boot.kernel.sysctl."vm.swappiness" = 20;
   users.groups.deploy = { };
@@ -20,6 +27,13 @@ in
     createHome = true;
     hashedPassword = "!";
     openssh.authorizedKeys.keys = [ homelabEnrollment.ssh.deployment ];
+  };
+  services.openssh.settings = {
+    AllowUsers = lib.mkForce [
+      "operator@${homelabInventory.network.gateway}"
+      "deploy@${homelabInventory.guests.builder.ipv4}"
+    ];
+    DisableForwarding = true;
   };
   # This is an administrative credential: trusted Nix import and activation
   # are separate from the builder's ordinary build/test account.
