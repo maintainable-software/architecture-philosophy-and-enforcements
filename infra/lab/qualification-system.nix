@@ -1,0 +1,134 @@
+{ nixpkgs, source ? null, revision ? null, hostname ? "qualification",
+  ipv4 ? "10.0.2.15", image ? false }:
+let
+  pkgs = import nixpkgs { system = "x86_64-linux"; };
+  seed = "/var/lib/homelab/qualification";
+  fixturePaths = "/var/lib/homelab/http-fixture";
+  system = import (nixpkgs + "/nixos/lib/eval-config.nix") {
+    inherit pkgs;
+    system = "x86_64-linux";
+    modules = [
+      ({ pkgs, ... }: {
+        system.stateVersion = "26.11";
+        boot.loader.grub = {
+          enable = true;
+          devices = [ "/dev/vda" ];
+        };
+        boot.initrd.availableKernelModules = [ "virtio_pci" "virtio_blk" "ahci" "sr_mod" "iso9660" ];
+        boot.kernelParams = [ "console=ttyS0" ];
+        fileSystems."/" = {
+          device = "/dev/disk/by-label/nixos";
+          fsType = "ext4";
+          noCheck = true;
+        };
+
+        networking = {
+          hostName = hostname;
+          useDHCP = true;
+          enableIPv6 = false;
+          hosts = {
+            "127.0.0.1" = [ "cache.nixos.org" ];
+            "127.0.0.2" = [ "registry.npmjs.org" ];
+            "127.0.0.3" = [ "proxy.golang.org" ];
+            "127.0.0.4" = [ "sum.golang.org" ];
+          };
+        };
+        users.users.check = { isNormalUser = true; hashedPassword = "!"; };
+        services.openssh = {
+          enable = true;
+          openFirewall = true;
+          generateHostKeys = false;
+          authorizedKeysFiles = [ "${seed}/authorized_keys" ];
+          hostKeys = [{ path = "${seed}/ssh_host_ed25519_key"; type = "ed25519"; }];
+          settings = {
+            PermitRootLogin = "prohibit-password";
+            PasswordAuthentication = false;
+            KbdInteractiveAuthentication = false;
+            AllowUsers = [ "root" ];
+            AllowTcpForwarding = "remote";
+            PermitListen = "127.0.0.1:443 127.0.0.2:443 127.0.0.3:443 127.0.0.4:443";
+            X11Forwarding = false;
+            AllowAgentForwarding = false;
+          };
+        };
+
+        systemd.services.qualification-seed = {
+          description = "Install the disposable guest's test identities";
+          requiredBy = [ "sshd.service" ];
+          before = [ "sshd.service" ];
+          unitConfig.ConditionPathExists = "!${seed}/enrolled";
+          serviceConfig.Type = "oneshot";
+          path = [ pkgs.coreutils pkgs.util-linux ];
+          script = ''
+            install -d -m 0700 ${seed} ${fixturePaths}
+            medium=/run/qualification-seed
+            install -d -m 0700 "$medium"
+            for attempt in $(seq 1 20); do
+              test ! -e /dev/disk/by-label/HOMELABRUN || break
+              sleep 1
+            done
+            mount -t iso9660 -o ro,nosuid,nodev,noexec /dev/disk/by-label/HOMELABRUN "$medium"
+            trap 'umount "$medium"' EXIT
+            install -m 0600 "$medium/authorized_keys" "$medium/ssh_host_ed25519_key" ${seed}/
+            install -m 0600 "$medium/server.crt" "$medium/server.key" "$medium/synthetic-secret" ${fixturePaths}/
+            touch ${seed}/enrolled
+          '';
+        };
+
+        nix.settings = {
+          experimental-features = [ "nix-command" "flakes" ];
+          require-sigs = true;
+          sandbox = true;
+          max-jobs = 2;
+        };
+        documentation.enable = false;
+        environment.systemPackages = with pkgs; [
+          curl git gnutar iproute2 jq nodejs_24 openssl (python3.withPackages (ps: [
+            ps.libvirt-python ps.markdown-it-py ps.pyyaml
+          ])) util-linux
+        ];
+      })
+    ] ++ pkgs.lib.optionals (source != null) [
+      ({ config, lib, ... }: {
+        environment.etc."homelab-qualification-revision".text = revision + "\n";
+        environment.etc."homelab-qualification-runtime".text = builtins.toJSON
+          (lib.genAttrs [ "http" "proxy" ] (role:
+            builtins.head (lib.splitString " " config.systemd.services."homelab-fixture-${role}".serviceConfig.ExecStart)));
+        system.configurationRevision = revision;
+      })
+      (import (source + "/infra/tests/http-fixture.nix") {
+        inherit revision;
+        target = {
+          inherit hostname ipv4;
+          tls = {
+            certificate = "${fixturePaths}/server.crt";
+            key = "${fixturePaths}/server.key";
+            protocols = "tls1.2 tls1.3";
+          };
+          secret = "${fixturePaths}/synthetic-secret";
+        };
+      })
+    ];
+  };
+in
+if image then
+  import (nixpkgs + "/nixos/lib/make-disk-image.nix") {
+    inherit pkgs;
+    inherit (pkgs) lib;
+    inherit (system) config;
+    name = "homelab-qualification-system";
+    format = "qcow2";
+    diskSize = 16384;
+    copyChannel = false;
+    # Preseed the trusted source and common runtime closure for offline builds.
+    additionalPaths = [
+      (builtins.storePath (toString nixpkgs))
+      pkgs.caddy
+      pkgs.busybox
+      (import ../tests/http-fixture-caddy.nix { inherit pkgs; })
+    ];
+  }
+else {
+  system = system.config.system.build.toplevel;
+  fixture = system.config.system.build.httpFixture;
+}

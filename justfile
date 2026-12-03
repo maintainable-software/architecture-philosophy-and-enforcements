@@ -48,3 +48,23 @@ builder-commands target revision:
 # Transfer automatically, then prove the exact local sandboxed nested KVM check.
 test-infra revision from="":
     @bash scripts/homelab-builder.sh test-infra "$@"
+
+# Qualify the exact candidate using a disposable guest and retain the result.
+qualify target revision run_id *args:
+    @python3 scripts/homelab-qualification.py qualify "$@"
+
+# Cancel and remove resources belonging to one qualification attempt.
+cleanup run_id:
+    @python3 scripts/homelab-qualification.py cleanup "$@"
+
+# Independently reclaim expired, orphaned qualification attempts.
+qualification-reap:
+    @python3 scripts/homelab-qualification.py reap
+
+# Produce a local test integration commit without advancing the base.
+qualification-integrate source_ref base_ref:
+    @python3 scripts/homelab-qualification.py integrate "$@"
+
+# Advance the local review base using current passing qualification evidence.
+qualification-merge target run_id source_ref base_ref:
+    @python3 scripts/homelab-qualification.py merge "$@"

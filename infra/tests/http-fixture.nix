@@ -5,6 +5,7 @@ let
   httpsPort = 443;
   httpUser = "homelab-fixture-http";
   proxyUser = "homelab-fixture-proxy";
+  caddy = import ./http-fixture-caddy.nix { inherit pkgs; };
   release = pkgs.writeTextFile {
     name = "homelab-http-fixture";
     destination = "/index.html";
@@ -69,7 +70,7 @@ in
       LoadCredential = [ "tls-cert:${target.tls.certificate}" "tls-key:${target.tls.key}" ];
       AmbientCapabilities = [ "CAP_NET_BIND_SERVICE" ];
       CapabilityBoundingSet = [ "CAP_NET_BIND_SERVICE" ];
-      ExecStart = "${pkgs.caddy}/bin/caddy run --config ${proxyConfig} --adapter caddyfile";
+      ExecStart = "${caddy}/bin/caddy run --config ${proxyConfig} --adapter caddyfile";
     };
   };
 }

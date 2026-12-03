@@ -100,6 +100,7 @@
           pkgs.bashInteractive
           pkgs.coreutils
           pkgs.git
+          pkgs.gitleaks
           pkgs.iproute2
           pkgs.jq
           pkgs.just
@@ -107,10 +108,13 @@
           pkgs.nix
           (pkgs.nixos-rebuild-ng.override { withShellFiles = false; })
           pkgs.openssh
+          pkgs.openssl
           (pkgs.python3.withPackages (ps: [ ps.libvirt-python ]))
           pkgs.qemu_kvm
           pkgs.sops
+          pkgs.trivy
           pkgs.util-linux
+          pkgs.xorriso
           nixos-anywhere.packages.${system}.default
         ];
       };

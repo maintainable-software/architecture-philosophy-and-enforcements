@@ -154,7 +154,7 @@ Validate the messages that enter main history, including the final subject when 
 
 ## Operator commands
 
-Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. Build and deployment recipes dispatch to the builder. Scripts accept explicit inputs, run noninteractively and report meaningful exit status. The existing OS-only commands are described below. The full command contracts for M3–M6 are planned. GitLab can later call the same dispatcher.
+Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The OS build and deployment recipes dispatch to the builder. Scripts accept explicit inputs, run noninteractively and report meaningful exit status. GitLab can later call the same dispatcher.
 
 The current OS-only builder entrypoints are `just builder-release lab REV` and
 `just test-infra REV`. Both use the enrolled operator credential and existing
@@ -191,6 +191,43 @@ After an interruption, inspect the run ID, intent and local lock. A held lock in
 | `just release-status TARGET` · `just smoke TARGET EXPECTED_REV` | Read-only observations of recorded, serving and booted revisions and workload-specific readiness. Mismatch exits nonzero. Neither action can activate, restart or repair a target. |
 | `just backup TARGET` · `just restore TARGET REV SNAPSHOT` · `just test-recovery lab REV SNAPSHOT` | Record a complete snapshot, restore the compatible system and declared state to an empty replacement, and exercise an isolated drill with verified handback. |
 | `just rollback-previous TARGET` | Manual recovery under the target lock. Resolve the appropriate accepted release from history and current state, verify compatibility, activate it, smoke-test and record the result. If state is incompatible, retain the hold and use the explicit recovery procedure. |
+
+### Disposable qualification
+
+The operator supplies `qualifications/baseline.json` in the private homelab
+state directory with mode `0600`. Set `target` to `lab`, `revision` to the
+accepted full Git SHA. Set `fixture` to the accepted output path and set
+`evidence` and `evidence_sha256` to the observation file and its SHA-256.
+Use a null revision for an initial release. When a baseline exists,
+qualification first installs that fixture on the new disk, then boots the
+candidate from the same disk. The dispatcher compares their disk serial,
+root filesystem UUID and persistent marker. The pinned HTTPS endpoint must
+serve the expected revision on each boot.
+
+Run `just qualify lab REV RUN_ID` with a fresh run ID. Set
+`HOMELAB_QUALIFICATION_REPOSITORY` to select an isolated local fixture
+repository. The default is the implementation repository. The workstation
+keeps `owner.json`, `report.json`, logs and teardown observations beneath
+`qualifications/RUN_ID/`. Each run uses a transient `qemu:///session` domain,
+a separate writable disk over an immutable runner image, and restricted QEMU
+user-mode networking. The guest receives
+test-only SSH, TLS and state. Short SSH reverse forwards provide access to
+specific public package caches during the relevant commands. Scanners and
+the evidence writer run on the workstation.
+
+For a local review, use full ref names with
+`just qualification-integrate SOURCE_REF BASE_REF`. Pass the returned
+integration SHA to `just qualify lab REV RUN_ID --source-ref SOURCE_REF
+--base-ref BASE_REF`. A changed review pair cancels its predecessor.
+`just qualification-merge lab RUN_ID SOURCE_REF BASE_REF` verifies the current
+pair and evidence, then updates the base through a Git ref transaction. The
+test base branch must be outside any checkout.
+
+On review closure, run `just cleanup RUN_ID`. After runner loss,
+`just qualification-reap` reclaims abandoned attempts after their lease
+expires. The default lease is 120 seconds after the last heartbeat. Cleanup
+checks the owned domain UUID, project, run ID and disk before removal. A
+passing report requires observed absence of both the domain and the disk.
 
 ### OS-only app commands for milestone 2
 
