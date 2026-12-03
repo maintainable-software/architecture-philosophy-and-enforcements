@@ -136,8 +136,12 @@ def repo_config(lab, initialize):
     if initialize and not path.exists():
         repo, _ = operator_repository(SimpleNamespace(config=directory, action="repository-init"))
         started = directory / "initialization.json"
-        require(not started.exists(), "Reconcile the repository initialization with its observed config ID first")
-        write_json(started, dict(volume=lab.lab["backup_volume"], operation=lab.operation))
+        if started.exists():
+            require(read_json(started)["volume"] == lab.lab["backup_volume"], "Repository initialization volume changed")
+        else:
+            write_json(started, dict(volume=lab.lab["backup_volume"], operation=lab.operation))
+        proof = VOLUME_CONTROL + " guard && contents=$(ls -A -- /srv/homelab-backups/repository) && test -z \"$contents\""
+        lab.root("builder", SW + "bash", "-euc", proof, label="empty-repository")
         repo.run("init")
         write_matching(path, (repo.identity() + "\n").encode())
     repository, _ = operator_repository(SimpleNamespace(config=directory, action="list"))

@@ -14,6 +14,7 @@ let
       --user ${user} --authorized-key ${lib.escapeShellArg key} -- "$@"
   '';
   control = "${volume}/bin/homelab-backup-volume";
+  authorizedKeys = "${state}/authorized-keys";
   sshdConfig = pkgs.writeText "homelab-backup-sshd.conf" ''
     AddressFamily inet
     ListenAddress ${builder}
@@ -24,7 +25,7 @@ let
     AuthenticationMethods publickey
     PubkeyAuthentication yes
     AuthorizedKeysFile none
-    AuthorizedKeysCommand ${control} authorized-key
+    AuthorizedKeysCommand ${authorizedKeys} authorized-key
     AuthorizedKeysCommandUser root
     PasswordAuthentication no
     KbdInteractiveAuthentication no
@@ -96,7 +97,13 @@ in
     after = [ mountUnit "network-online.target" "homelab-enrolled-identity.service" ];
     serviceConfig = {
       Type = "notify-reload";
-      ExecStartPre = [ "${control} guard" "${pkgs.openssh}/bin/sshd -t -f ${sshdConfig}" ];
+      # OpenSSH rejects an AuthorizedKeysCommand under a group-writable Nix
+      # store. Refresh the root-owned copy when the listener starts.
+      ExecStartPre = [
+        "${control} guard"
+        "${pkgs.coreutils}/bin/install -o root -g root -m 0755 -- ${control} ${authorizedKeys}"
+        "${pkgs.openssh}/bin/sshd -t -f ${sshdConfig}"
+      ];
       ExecStart = "${pkgs.openssh}/bin/sshd -D -e -f ${sshdConfig}";
       KillMode = "control-group";
       UMask = "0077";
