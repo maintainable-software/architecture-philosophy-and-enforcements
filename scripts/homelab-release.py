@@ -60,7 +60,7 @@ def anchor(evidence):
     app = evidence["app"]
     marker = app["marker"]
     return dict(disk=app["disk"], filesystem_uuids=app["filesystem_uuids"], marker_sha256=marker["sha256"],
-                marker_meta=[str(marker["inode"]), str(marker["uid"]), str(marker["gid"]), marker["mode"].removeprefix("0")])
+                marker_meta=[str(marker["inode"]), str(marker["uid"]), str(marker["gid"]), marker["mode"].removeprefix("0o")])
 
 
 def register(state, args):
@@ -71,12 +71,17 @@ def register(state, args):
     git.require_ancestor(args.start, git.tip())
     directory = state / "releases/lab"
     config_path = directory / "config.json"
+    commit, source = snapshot()
     if config_path.exists():
         config = read_json(config_path)
         require(config["repository"] == git.identity() and config["start"] == args.start and config["ca"] == args.ca,
                 "The release controller is already bound to another repository, start or CA")
+        if not (directory / "state.json").exists():
+            baseline = read_json(state / "qualifications/baseline.json")
+            raw = Path(baseline["evidence"]).read_bytes()
+            require(sha256(raw) == baseline["evidence_sha256"], "The accepted starting evidence changed")
+            config["anchor"] = anchor(json.loads(raw))
     else:
-        commit, source = snapshot()
         baseline = read_json(state / "qualifications/baseline.json")
         raw = Path(baseline["evidence"]).read_bytes()
         require(sha256(raw) == baseline["evidence_sha256"], "The accepted starting evidence changed")
@@ -87,17 +92,23 @@ def register(state, args):
         for parent in (directory.parent, directory, directory / "events", directory / "hooks"):
             parent.mkdir(mode=0o700, exist_ok=True)
             private(parent, directory=True)
-        command(["nix-store", "--add-root", directory / ("tooling-" + commit), "--indirect", "--realise", source],
-                stdout=subprocess.DEVNULL)
         require(shutil.which("gitleaks") and shutil.which("trivy") and shutil.which("xorriso"),
                 "Register inside the pinned nix develop environment")
         config = dict(tooling=source, commit=commit, repository=git.identity(), start=args.start, ca=str(ca),
                       ca_sha256=sha256(ca.read_bytes()), anchor=anchor(evidence), python=sys.executable,
                       environment={key: value for key, value in os.environ.items() if key in
                                    ("PATH", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "NIX_SSL_CERT_FILE")})
-        write_json(config_path, config)
+    if source != config["tooling"]:
+        config["hook_tooling"] = config.get("hook_tooling", config["tooling"])
+        config.update(tooling=source, commit=commit)
+    link = directory / ("tooling-" + commit)
+    if not link.is_symlink():
+        command(["nix-store", "--add-root", link, "--indirect", "--realise", source], stdout=subprocess.DEVNULL)
+    require(link.is_symlink() and os.readlink(link) == source, "Trusted tooling root differs from the selected commit")
+    staged = directory / ("registration-" + commit + ".json")
+    write_json(staged, config)
     return subprocess.run(["bash", str(Path(config["tooling"]) / JOURNAL), "run", "release-adopt",
-                           f"Adopt enrolled lab release for {repository}", *launcher(config, "install")],
+                           f"Verify enrolled lab release tooling for {repository}", *launcher(config, "install", commit)],
                           cwd=config["tooling"], env=environment(config)).returncode
 
 
@@ -140,15 +151,18 @@ class Command:
     def install(self):
         _, observation = operation_context(self.state)
         lab = Lab(self.state, self.config)
-        lab.install()
+        with target_lock(self.state, "lab"):
+            lab.install()
+            write_json(self.directory / "config.json", self.config)
         controller = self.controller(live=lab)
         accepted = None if controller.state_path.exists() else lab.adopt(self.repository)
         result = controller.initialize(self.config["start"], accepted)
         directory = self.directory / "hooks"
         for name in ("pre-receive", "post-receive"):
             script = directory / name
+            hook_config = dict(self.config, tooling=self.config.get("hook_tooling", self.config["tooling"]))
             data = ("#!" + shutil.which("bash") + "\nexec "
-                    + shlex.join(launcher(self.config, name)) + "\n")
+                    + shlex.join(launcher(hook_config, name)) + "\n")
             if script.exists():
                 require(script.read_text() == data, "The installed trusted receive hook changed")
             else:
@@ -223,7 +237,7 @@ class Command:
                 continue
             data = read_report(directory)
             inputs = data["inputs"]["target_inputs"]
-            if inputs["repository"] == str(self.repository) and inputs["source_ref"] == ref and data["status"] == "running":
+            if inputs["repository"] == str(self.repository) and inputs["source_ref"] == ref and data["status"] == "in_progress":
                 self.run_qualification("cleanup", directory.name)
 
     def event(self, event_id):
@@ -332,7 +346,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     arguments = {
-        "init": ("target", "repository", "start", "ca"), "install": (), "receive": ("repository",),
+        "init": ("target", "repository", "start", "ca"), "install": ("commit",), "receive": ("repository",),
         "pre-receive": (), "post-receive": (), "event": ("event_id",), "merge": ("target", "run_id", "source_ref"),
         "promote": ("target", "revision", "run_id"), "rollback": ("target", "reason"), "resume": ("target", "run_id"),
         "status": ("target",), "smoke": ("target", "revision"),
@@ -349,7 +363,11 @@ def main(argv):
     state = state_directory()
     if args.action == "init":
         return register(state, args)
-    config = read_json(state / "releases/lab/config.json")
+    if args.action == "install":
+        require(HEX.fullmatch(args.commit), "Use exact staged registration commit")
+        config = read_json(state / "releases/lab" / ("registration-" + args.commit + ".json"))
+    else:
+        config = read_json(state / "releases/lab/config.json")
     if str(ROOT) != config["tooling"]:
         return run_registered(config, *argv)
     ctl = Command(state, config)
