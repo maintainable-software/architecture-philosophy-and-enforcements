@@ -25,7 +25,8 @@ SYSTEM = ROOT / "infra/lab/qualification-system.nix"
 SHA = re.compile(r"[0-9a-f]{40}")
 FIXTURE_HOOK = "infra/tests/http-fixture-check.sh"
 REPOSITORY_CHECKS = {
-    "npm-install": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+    "npm-install": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund",
+                    "--fetch-retries=1", "--fetch-timeout=20000"],
     "eslint": ["node", "node_modules/eslint/bin/eslint.js", ".", "--max-warnings=0"],
     "node-architecture": ["node", "--test", "eslint-local-rules.test.js", "eslint-boundaries.test.js"],
     "docs": ["python3", "scripts/validate-docs.py"],

@@ -46,6 +46,7 @@ let
             KbdInteractiveAuthentication = false;
             AllowUsers = [ "root" ];
             AllowTcpForwarding = "remote";
+            GatewayPorts = "clientspecified";
             PermitListen = "127.0.0.1:443 127.0.0.2:443 127.0.0.3:443 127.0.0.4:443";
             X11Forwarding = false;
             AllowAgentForwarding = false;

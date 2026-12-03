@@ -68,7 +68,15 @@ class Guest:
         shutil.rmtree(media)
         start(self.directory, self.owner)
         boot = self.wait_boot("runner")
-        return {"image": image, "boot": boot, "host_key": " ".join(host_key)}
+        _, isolation = self.remote("runner-isolation", ["bash", "-euc", r'''
+          test ! -S /run/libvirt/libvirt-sock
+          test -z "$(findmnt -rn -t 9p,virtiofs)"
+          for endpoint in 192.168.100.10 192.168.100.20; do
+            if timeout 2 bash -c 'exec 3<>/dev/tcp/"$1"/22' -- "$endpoint"; then exit 1; fi
+            printf 'lab SSH endpoint unreachable %s\n' "$endpoint"
+          done
+        '''])
+        return {"image": image, "boot": boot, "host_key": " ".join(host_key), "isolation": isolation.name}
 
     def remote(self, label, arguments, *, forward=(), **options):
         forwarding = ["-o", "ExitOnForwardFailure=yes"]
@@ -79,7 +87,8 @@ class Guest:
                 "go": "127.0.0.3:443:proxy.golang.org:443",
                 "go-sum": "127.0.0.4:443:sum.golang.org:443",
             }[service]]
-        return self.run.exec(label, [*self.ssh, *forwarding, "root@127.0.0.1", shlex.join(arguments)], **options)
+        command = shlex.join(["env", "BASH_ENV=/dev/null", *arguments])
+        return self.run.exec(label, [*self.ssh, *forwarding, "root@127.0.0.1", command], **options)
 
     def wait_boot(self, label, previous=None):
         for retry in range(75):
