@@ -128,9 +128,9 @@ class Guest:
         ], forward=forward)
         return {"stdout": log.name}
 
-    def add_nixpkgs(self, path):
-        _, export = self.run.exec("nixpkgs-export", ["nix-store", "--export", path])
-        self.remote("nixpkgs-import", ["nix-store", "--import"], input_path=export)
+    def add_nixpkgs(self, role, path):
+        _, export = self.run.exec(f"{role}-nixpkgs-export", ["nix-store", "--export", path])
+        self.remote(f"{role}-nixpkgs-import", ["nix-store", "--import"], input_path=export)
         export.unlink()
 
     def build(self, label, revision, nixpkgs):

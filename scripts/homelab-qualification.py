@@ -48,7 +48,7 @@ class CommandFailed(RuntimeError):
 
 
 class Run:
-    def __init__(self, directory, report):
+    def __init__(self, directory, report=None):
         self.directory = directory
         self.report = report
         self.interrupted = False
@@ -198,6 +198,7 @@ def check_inputs(root, repository, target, revision, source_ref=None, base_ref=N
     checks.update({
         "allocation": {"owner_schema": 1, "network": "restricted-slirp", "slots": 1},
         "sources": {"scope": "exact Git candidate and accepted baseline", "definition": definitions},
+        "nixpkgs-inputs": {"scope": "verified runner, baseline and candidate pins", "definition": definitions},
         "build": {"fixture": "http", "definition": definitions},
         "gitleaks": {"scope": "commits reachable from exact candidate", "definition": definitions},
         "trivy": {"scope": ["npm lock", "HTTP fixture runtime"], "definition": definitions},
@@ -227,6 +228,23 @@ def prefetch(run, label, pin):
     fetched = json.loads(output.read_text())
     require(fetched["hash"] == pin["narHash"], "Locked Nixpkgs source digest changed")
     return fetched["storePath"]
+
+
+def prepare_nixpkgs(run, guest, target, runner_path):
+    runner = target["runner_nixpkgs"]
+    fetched = {(runner["rev"], runner["narHash"]): runner_path}
+    sources = {"runner": runner_path}
+    for role in ("baseline", "candidate"):
+        pin = target[role + "_nixpkgs"]
+        if pin is None:
+            continue
+        key = (pin["rev"], pin["narHash"])
+        if key not in fetched:
+            path = prefetch(run, role + "-nixpkgs", pin)
+            guest.add_nixpkgs(role, path)
+            fetched[key] = path
+        sources[role] = fetched[key]
+    return sources
 
 
 def cancellation(directory):
@@ -260,6 +278,18 @@ def cancel_predecessors(root, directory, inputs):
                 and (earlier["source"], earlier["base"]) != (inputs["source"], inputs["base"])):
                 write_json(previous / "cancel.json", {"reason": "superseded", "requested_at": time.time(),
                                                      "successor": directory.name})
+
+
+def admit(root, repository, run, inputs):
+    target = inputs["target_inputs"]
+    with locked(root / "review-submit.lock"):
+        # A contender becomes visible to the cancellation sweep only while it
+        # holds the same lock as the ref recheck and admission.
+        run.report = Report(run.directory, inputs, inputs["check_definitions"])
+        run.tick()
+        if target["source_ref"]:
+            review(repository, target["source_ref"], target["base_ref"], inputs["candidate"])
+        cancel_predecessors(root, run.directory, inputs)
 
 
 @contextmanager
@@ -308,23 +338,17 @@ def run_checks(run, owner, repository, inputs):
         forward = ("npm",) if name == "npm-install" else ()
         run.checked(name, lambda: guest.check(name, arguments, forward=forward))
 
-    nixpkgs = {target["runner_nixpkgs"]["rev"]: allocated["nixpkgs"]}
-    for name in ("baseline", "candidate"):
-        pin = target[name + "_nixpkgs"]
-        if pin and pin["rev"] not in nixpkgs:
-            path = prefetch(run, name + "-nixpkgs", pin)
-            guest.add_nixpkgs(path)
-            nixpkgs[pin["rev"]] = path
-
+    nixpkgs = run.checked("nixpkgs-inputs", lambda: prepare_nixpkgs(
+        run, guest, target, allocated["nixpkgs"]))
     marker = guest.seed_marker()
     boot = allocated["boot"]
     candidate_outputs = run.checked("build", lambda: guest.build(
-        "candidate", candidate, nixpkgs[target["candidate_nixpkgs"]["rev"]]))
+        "candidate", candidate, nixpkgs["candidate"]))
     run.checked("trivy", lambda: trivy(run, candidate_lock, guest.stage_runtime(candidate_outputs["system"])))
 
     first = accepted or candidate
     def install_fresh():
-        starting = (guest.build("baseline", accepted, nixpkgs[target["baseline_nixpkgs"]["rev"]])
+        starting = (guest.build("baseline", accepted, nixpkgs["baseline"])
                     if accepted else candidate_outputs)
         if accepted:
             require(starting["fixture"] == target["baseline"]["fixture"],
@@ -345,27 +369,25 @@ def run_checks(run, owner, repository, inputs):
 def qualify(root, repository, args):
     inputs = check_inputs(root, repository, args.target, args.revision, args.source_ref, args.base_ref)
     with claim(root, args.run_id, args.lease_seconds) as (directory, owner):
-        report = Report(directory, inputs, inputs["check_definitions"])
-        run = Run(directory, report)
+        run = Run(directory)
         previous_handlers = {sig: signal.signal(sig, lambda *_: setattr(run, "interrupted", True))
                              for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
-            with locked(root / "review-submit.lock"):
-                if args.source_ref:
-                    review(repository, args.source_ref, args.base_ref, args.revision)
-                cancel_predecessors(root, directory, inputs)
+            admit(root, repository, run, inputs)
             with queued(root, run):
                 try:
                     run_checks(run, owner, repository, inputs)
                 except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                     print(str(error), file=sys.stderr)
                 finally:
-                    destroy_and_finish(directory, owner, report, run.interrupted)
+                    destroy_and_finish(directory, owner, run.report, run.interrupted)
         except Canceled:
-            destroy_and_finish(directory, owner, report, canceled=True)
+            destroy_and_finish(directory, owner, run.report, canceled=True)
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            if run.report is None:
+                raise
             print(str(error), file=sys.stderr)
-            destroy_and_finish(directory, owner, report, run.interrupted)
+            destroy_and_finish(directory, owner, run.report, run.interrupted)
         finally:
             for sig, previous in previous_handlers.items():
                 signal.signal(sig, previous)
@@ -439,17 +461,19 @@ def main():
     merge.add_argument("base_ref")
     args = parser.parse_args()
     os.umask(0o077)
-    repository = Path(os.environ.get("HOMELAB_QUALIFICATION_REPOSITORY", ROOT)).resolve(strict=True)
     root = root_directory()
     if hasattr(args, "run_id"):
         require(RUN_ID.fullmatch(args.run_id), "Invalid qualification run ID")
         directory = root / args.run_id
-    if args.action == "qualify":
-        return qualify(root, repository, args)
     if args.action == "cleanup":
         print(json.dumps(cleanup(directory, "operator")))
+        return 0
     if args.action == "reap":
         print(json.dumps(reap(root)))
+        return 0
+    repository = Path(os.environ.get("HOMELAB_QUALIFICATION_REPOSITORY", ROOT)).resolve(strict=True)
+    if args.action == "qualify":
+        return qualify(root, repository, args)
     if args.action == "integrate":
         print(review(repository, args.source_ref, args.base_ref)[2])
     if args.action == "merge":
