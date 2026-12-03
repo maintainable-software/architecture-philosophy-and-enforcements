@@ -208,16 +208,16 @@ def validate_review(directory, expected_inputs):
     return data
 
 
-def _git(repo, *args, data=None):
+def _git(repo, *args, data=None, pass_fds=()):
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
     return subprocess.run(
         ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args],
-        input=data, capture_output=True, text=True, env=environment,
+        input=data, capture_output=True, text=True, env=environment, pass_fds=pass_fds,
     )
 
 
-def merge_review(repo, *, source_ref, base_ref, directory, expected_inputs):
+def merge_review(repo, *, source_ref, base_ref, directory, expected_inputs, ref_lock=None):
     """Advance the base ref once to the tested merge, conditional on both original refs."""
     validate_review(directory, expected_inputs)
     for ref in (source_ref, base_ref):
@@ -246,6 +246,7 @@ def merge_review(repo, *, source_ref, base_ref, directory, expected_inputs):
         f"start\nverify {source_ref} {source}\noption no-deref\n"
         f"update {base_ref} {integrated} {base}\nprepare\ncommit\n"
     )
-    update = _git(repo, "update-ref", "--stdin", data=transaction)
+    inherited = () if ref_lock is None else (ref_lock,)
+    update = _git(repo, "update-ref", "--stdin", data=transaction, pass_fds=inherited)
     _require(update.returncode == 0, f"Review refs could not be updated: {update.stderr.strip()}")
     return integrated

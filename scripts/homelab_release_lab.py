@@ -22,6 +22,10 @@ SUDO = "/run/wrappers/bin/sudo"
 APP = "app.lab.test"
 STORE = re.compile(r"/nix/store/[0-9abcdfghijklmnpqrsvwxyz]{32}-nixos-system-app-[A-Za-z0-9.+_-]+")
 SHA = re.compile(r"[0-9a-f]{40}")
+RUNTIME_SOURCES = {
+    "http": ("http-fixture.nix", "http-fixture-caddy.nix", "http-fixture-caddy.patch"),
+    "headless": ("headless-fixture.nix",),
+}
 REMOTE = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
           "from homelab_release_builder import entry; entry()")
 OBSERVE = r'''
@@ -45,6 +49,13 @@ test -z "$(ss -H -ltn 'sport = :443 or sport = :8080')"
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def verify_runtime_sources(git, revision, workload):
+    for name in RUNTIME_SOURCES[workload]:
+        path = f"infra/tests/{name}"
+        require(git.file(revision, path) == (ROOT / path).read_bytes(),
+                f"Qualified runtime differs from the trusted production definition at {path}")
 
 
 def import_tooling(peer, source):

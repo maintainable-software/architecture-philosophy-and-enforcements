@@ -22,7 +22,7 @@ from homelab_qualification_report import read_report
 from homelab_qualification_resources import RUN_ID, locked
 from homelab_release import ReleaseController, target_lock
 from homelab_release_git import HEADER, MAIN, ReleaseError, ReleaseGit
-from homelab_release_lab import Lab, sha256
+from homelab_release_lab import Lab, sha256, verify_runtime_sources
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,8 +150,10 @@ class Command:
         qual = qualification()
 
         def expected(revision, workload):
-            return qual.check_inputs(self.state / "qualifications", self.repository, "lab", revision,
-                                     boot_recovery=recovery)
+            inputs = qual.check_inputs(self.state / "qualifications", self.repository, "lab", revision,
+                                       boot_recovery=recovery)
+            verify_runtime_sources(self.git, revision, inputs["target_inputs"]["candidate_workload"])
+            return inputs
 
         return ReleaseController(self.state, self.repository, "lab", live or Lab(self.state, self.config), expected)
 
@@ -245,10 +247,10 @@ class Command:
             previous = self.git.tip()
             candidate = read_report(self.state / "qualifications" / run_id)["inputs"]["candidate"]
             self.git.eligible(self.config["start"], self.config["start"], candidate)
-            result = self.run_qualification("merge", "lab", run_id, source_ref, MAIN,
-                                            capture_output=True, text=True, pass_fds=(lock,))
+            merged = qualification().merge_current_review(self.state / "qualifications", self.repository,
+                                                          "lab", run_id, source_ref, MAIN, ref_lock=lock)
             revision = self.git.tip()
-            require(result.stdout.strip() == revision and revision != previous, "Merge gate did not update main")
+            require(merged == revision and revision != previous, "Merge gate did not update main")
             return {"revision": revision, "event": self.queue(previous, revision, MAIN)}
 
     def close_review(self, ref, old):
@@ -329,28 +331,26 @@ class Command:
         if action in ("promote", "retry-unstarted"):
             revision, run_id = args
             controller, workload = self.inputs(run_id)
-            try:
-                release = controller.promote if action == "promote" else controller.retry_unstarted
-                result = release(revision, run_id, workload)
-            except ReleaseError as error:
-                # Policy rejections leave the target untouched. The controller
-                # separately journals any attempted, interrupted activation.
-                result = controller.status()
-                result.update(status="rejected", reason=str(error))
+            release = controller.promote if action == "promote" else controller.retry_unstarted
+            arguments = (revision, run_id, workload)
         elif action == "resume":
             run_id, = args
             controller, workload = self.inputs(run_id)
-            result = controller.resume(run_id, workload)
-        elif action == "reconcile":
-            result = self.controller().reconcile_live()
+            release, arguments = controller.resume, (run_id, workload)
         else:
-            reason, = args
-            result = self.controller().rollback_previous(reason)
+            controller = self.controller()
+            release = controller.reconcile_live if action == "reconcile" else controller.rollback_previous
+            arguments = args
+        try:
+            result = release(*arguments)
+        except ReleaseError as error:
+            result = controller.status()
+            result.update(status="rejected", reason=str(error))
         state = result["state"]
         result["journal"] = operation
         serving = (state["serving"] or {}).get("revision")
         accepted = (state["accepted"] or {}).get("revision")
-        if result["status"] == "held" and serving is None:
+        if state["hold"] and serving is None:
             print(json.dumps(result, sort_keys=True), flush=True)
             raise RuntimeError("Pinned observation is unavailable. Reconcile this journal before the next operation")
         observation.write_text(f"Release {result['status']}. Serving {serving}. Accepted {accepted}. "
@@ -425,7 +425,8 @@ def main(argv):
         values = tuple(getattr(args, name) for name in arguments[args.action] if name != "target")
         result = ctl.journal(args.action, f"M5 {args.action} lab {' '.join(values)}", *values)
     print(json.dumps(result, indent=2, sort_keys=True))
-    return int(args.action in ("promote", "retry-unstarted") and result["status"] == "rejected")
+    return int(args.action in ("promote", "retry-unstarted", "rollback", "resume", "reconcile")
+               and result["status"] in ("held", "rejected"))
 
 
 if __name__ == "__main__":

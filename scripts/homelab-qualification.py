@@ -476,6 +476,18 @@ def reap(root):
     return recovered
 
 
+def merge_current_review(root, repository, target, run_id, source_ref, base_ref, *, boot_recovery=False, ref_lock=None):
+    require(RUN_ID.fullmatch(run_id), "Invalid qualification run ID")
+    directory = root / run_id
+    with locked(directory / "decision.lock"):
+        require(not cancellation(directory), "The review run was canceled")
+        data = read_report(directory)
+        expected = check_inputs(root, repository, target, data["inputs"]["candidate"], source_ref, base_ref,
+                                boot_recovery=boot_recovery)
+        return merge_review(repository, source_ref=source_ref, base_ref=base_ref, directory=directory,
+                            expected_inputs=expected, ref_lock=ref_lock)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -519,13 +531,12 @@ def main():
     if args.action == "integrate":
         print(review(repository, args.source_ref, args.base_ref)[2])
     if args.action == "merge":
-        with locked(directory / "decision.lock"):
-            require(not cancellation(directory), "The review run was canceled")
-            data = read_report(directory)
-            expected = check_inputs(root, repository, args.target, data["inputs"]["candidate"],
-                                    args.source_ref, args.base_ref, boot_recovery=args.boot_recovery)
-            print(merge_review(repository, source_ref=args.source_ref, base_ref=args.base_ref,
-                               directory=directory, expected_inputs=expected))
+        registration = root.parent / "releases/lab/config.json"
+        if args.base_ref == "refs/heads/main" and registration.exists():
+            require(read_json(registration)["repository"]["path"] != str(repository),
+                    "Use release-merge for the registered fixture repository's main")
+        print(merge_current_review(root, repository, args.target, args.run_id, args.source_ref, args.base_ref,
+                                   boot_recovery=args.boot_recovery))
     return 0
 
 
