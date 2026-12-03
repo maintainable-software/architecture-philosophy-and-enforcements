@@ -184,7 +184,7 @@ def marker_script(value, *, create):
             "print('persistent-marker-verified')\n").encode()
 
 
-def verify_installed(state, record, role, manifest, key, save):
+def verify_installed(state, record, role, manifest, key, save, *, ssh_users=None):
     guest = record["guests"][role]
     installation = guest["installation"]
     initial = installation["phase"] != "booted"
@@ -199,6 +199,7 @@ def verify_installed(state, record, role, manifest, key, save):
                                 record["configuration"]["network"]["gateway"],
                                 artifacts=installation["artifacts"] if initial else None,
                                 revision=installation["revision"] if initial else None,
+                                **({"ssh_users": ssh_users} if ssh_users is not None else {}),
                                 **({"backup_disk": record["backup_volume"]}
                                    if role == "builder" and record.get("backup_volume") else {}))
             break

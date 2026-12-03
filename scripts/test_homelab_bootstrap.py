@@ -304,6 +304,15 @@ class InstalledSshPolicyTests(unittest.TestCase):
     def test_lowercase_policy_accepts_users_on_one_line(self):
         verify_ssh_policy(self.scalar_policy.lower() + "allowusers operator deploy\n", "app")
 
+    def test_recovery_requires_exact_scoped_admin_sources_and_disabled_forwarding(self):
+        scoped = ["operator@192.168.100.1", "deploy@192.168.100.10"]
+        policy = self.scalar_policy + "DisableForwarding yes\nAllowUsers " + " ".join(scoped) + "\n"
+        verify_ssh_policy(policy, "app", scoped)
+        with self.assertRaisesRegex(RuntimeError, "Installed SSH policy"):
+            verify_ssh_policy(policy.replace("deploy@192.168.100.10", "deploy"), "app", scoped)
+        with self.assertRaisesRegex(RuntimeError, "must disable forwarding"):
+            verify_ssh_policy(policy.replace("DisableForwarding yes", "DisableForwarding no"), "app", scoped)
+
     def test_extra_users_cannot_be_hidden_by_later_allowusers_lines(self):
         for extra in ("root", "intruder", "*"):
             policy = self.scalar_policy + f"AllowUsers {extra}\nallowusers operator\nAllowUsers deploy\n"

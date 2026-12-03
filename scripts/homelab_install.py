@@ -145,11 +145,13 @@ def preflight(options, hostname, descriptor):
 
 
 def observe_os(options, hostname, descriptor, manifest, gateway, *, root="/", artifacts=None, revision=None,
-               recover_started=False, backup_disk=None):
+               recover_started=False, backup_disk=None, ssh_users=None):
     expected = dict(root=root, descriptor=descriptor, manifest=manifest, gateway=gateway,
                     system=artifacts["system"] if artifacts else None, revision=revision, recover_started=recover_started)
     if backup_disk is not None:
         expected["backup_disk"] = {key: backup_disk[key] for key in ("serial", "logical_bytes")}
+    if ssh_users is not None:
+        expected["ssh_users"] = ssh_users
     python = artifacts["python"] if root == "/mnt" else "/run/current-system/sw/bin/python3"
     script = ("sudo -n " if root == "/" else "") + shlex.join([python, "-I", "-", json.dumps(expected)])
     remote = ssh_result(options, hostname, script, user="operator" if root == "/" else "root",

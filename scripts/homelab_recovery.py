@@ -317,10 +317,12 @@ def verify_payload(directory, acceptance, manifest, revision, snapshot, exercise
     return files
 
 
-def snapshot_payload(state, attached, manifest, args):
+def snapshot_payload(state, attached, manifest, args, *, offline=False):
     record = attached.record
     intent = record["restore"]
-    if "acceptance" not in intent:
+    if offline or "acceptance" not in intent:
+        started = now()
+        start = time.monotonic()
         config = state / "recovery/m6-backup"
         private(config, directory=True)
         destination = attached.directory / ("snapshot-" + uuid.uuid4().hex)
@@ -335,6 +337,10 @@ def snapshot_payload(state, attached, manifest, args):
                 f"Authenticated backup fetch failed; inspect {log_path}")
         acceptance = json.loads(result.stdout)
         files = verify_payload(destination, acceptance, manifest, args.revision, args.snapshot, intent["exercise"])
+        if offline:
+            require(acceptance == intent["acceptance"], "Snapshot acceptance changed across the original disk outage")
+            intent["offline_fetch"] = dict(started_at=started, finished_at=now(), seconds=time.monotonic() - start,
+                                           evidence=str(log_path))
         intent.update(acceptance=acceptance, payload_directory=destination.name)
         attached.save()
         return acceptance, files
@@ -353,12 +359,18 @@ def original_options(state, attached, manifest, key):
     return ssh_options(path, key)
 
 
+def ssh_users(record):
+    config = record["configuration"]
+    return ["operator@" + config["network"]["gateway"], "deploy@" + config["guests"]["builder"]["ipv4"]]
+
+
 def installed(options, attached, manifest, revision, system, *, replacement, require_booted=False):
     record = attached.replacement if replacement else attached.lab
     descriptor = record["guests"]["app"]["installation"]["descriptor"]
     gateway = record["configuration"]["network"]["gateway"]
     observed = observe_os(options, HOST, descriptor, manifest, gateway, revision=revision,
-                          artifacts={"system": system} if replacement or require_booted else None)
+                          artifacts={"system": system} if replacement or require_booted else None,
+                          ssh_users=ssh_users(record))
     require(observed["system"] == system, "Serving system differs from the committed M6 closure")
     return observed
 
@@ -468,7 +480,8 @@ def install_replacement(state, attached, manifest, key, sources, operation):
     domain = handoff_installed(attached.conn, domain, attached.replacement, "app", disk, attached.dac, attached.save)
     start_installed(domain, attached.replacement, "app", disk, attached.site, attached.dac)
     attached.record_live(domain, "installed_disk")
-    proof = verify_installed(report_dir, attached.replacement, "app", manifest, key, attached.save)
+    proof = verify_installed(report_dir, attached.replacement, "app", manifest, key, attached.save,
+                             ssh_users=ssh_users(attached.replacement))
     require(proof["revision"] == revision and proof["system"] == record["restore"]["system"],
             "Replacement did not boot the selected exact system")
     options = ssh_options(report_dir / "lab/installed-trust/app.known_hosts", key)
@@ -571,8 +584,8 @@ def record_and_reboot(attached, options, manifest, key, acceptance, files):
             attached.save()
     start_installed(domain, attached.replacement, "app", attached.disk, attached.site, attached.dac)
     attached.record_live(domain, "rebooted_disk")
-    booted = verify_installed(attached.directory, attached.replacement, "app", manifest,
-                              key, attached.save)
+    booted = verify_installed(attached.directory, attached.replacement, "app", manifest, key, attached.save,
+                              ssh_users=ssh_users(attached.replacement))
     after = smoke(options, revision, extended, state_format=acceptance["format"])
     require(after["boot_id"] == booted["boot_id"] != previous
             and replacement_uuid(options) == record["replacement_root_uuid"],
@@ -675,6 +688,13 @@ def restore(state, args, attached, manifest, key, sources, operation):
         record["phase"] = "replacement-selected"
         attached.save()
     if record["phase"] == "replacement-selected":
+        if "offline_fetch" not in intent:
+            attached.replacement_domain()
+            _, original = attached.domain()
+            require(not original, "Original disk is still selected during the recovery fetch")
+            attached.assert_original_detached()
+            acceptance, files = snapshot_payload(state, attached, manifest, args, offline=True)
+            attached.assert_original_detached()
         install_replacement(state, attached, manifest, key, sources, operation)
     options = replacement_options(attached, manifest, key)
     if record["phase"] in ("replacement-installed", "restore-stage-pending", "restore-staged", "release-pending"):

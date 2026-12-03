@@ -206,7 +206,7 @@ def network_identity(descriptor, gateway):
     return peers[0]
 
 
-def verify_ssh_policy(output, role):
+def verify_ssh_policy(output, role, ssh_users=None):
     policy = {}
     for line in output.splitlines():
         fields = line.split(maxsplit=1)
@@ -215,11 +215,14 @@ def verify_ssh_policy(output, role):
     # sshd -T may repeat AllowUsers; no earlier user or scalar may be hidden by
     # a later line, including a differently cased directive name.
     users = {user for value in policy.get("allowusers", []) for user in value.split()}
+    allowed = ({"operator", "deploy"} if role == "app" else {"operator"}) if ssh_users is None else set(ssh_users)
     require(all(policy.get(name) == [value] for name, value in {
         "passwordauthentication": "no", "kbdinteractiveauthentication": "no", "permitrootlogin": "no",
         "pubkeyauthentication": "yes", "authenticationmethods": "publickey",
-    }.items()) and users == ({"operator", "deploy"} if role == "app" else {"operator"}),
+    }.items()) and users == allowed,
             "Installed SSH policy differs from enrolled administrative access")
+    if ssh_users is not None:
+        require(policy.get("disableforwarding") == ["yes"], "Source-scoped administrative SSH must disable forwarding")
 
 
 def private_runtime_file(path, *, directory=False):
@@ -364,7 +367,7 @@ def observe_root(expected):
     boot_entry = verify_boot_entry(root, system)
     if prefix == "/":
         command("systemctl", "is-active", "homelab-enrolled-identity.service", "sshd.service")
-        verify_ssh_policy(command("sshd", "-T"), role)
+        verify_ssh_policy(command("sshd", "-T"), role, expected.get("ssh_users"))
     return dict(schema_version=1, role=role, domain_uuid=domain, boot_id=boot, system=system,
                 revision=release["revision"], disk=disk, mac=peer[1], ipv4=peer[2],
                 host_key_verified=True, age_recipient_verified=True, permissions_verified=True,
