@@ -242,16 +242,23 @@ class ReleasePolicyTests(unittest.TestCase):
         write_json(release_dir / "config.json", config)
         (release_dir / "events").mkdir(mode=0o700)
 
-        for repository in (self.origin, self.origin / "objects"):
+        tag_ref = f"refs/tags/release/lab/{self.baseline}"
+        self.git(self.origin, "update-ref", tag_ref, self.baseline)
+        for repository, denied_ref, denial in (
+            (self.origin, base_ref, "Use release-merge"),
+            (self.origin / "objects", base_ref, "Use release-merge"),
+            (self.origin / "objects", tag_ref, "Release tags.*immutable"),
+        ):
             with (
-                self.subTest(repository=repository),
+                self.subTest(repository=repository, base_ref=denied_ref),
                 patch.dict(QUALIFICATION["main"].__globals__, {"root_directory": lambda: self.qualifications}),
                 patch.dict(os.environ, {"HOMELAB_QUALIFICATION_REPOSITORY": str(repository)}),
-                patch.object(sys, "argv", ["qualification", "merge", "lab", "merge", source_ref, base_ref]),
-                self.assertRaisesRegex(RuntimeError, "Use release-merge"),
+                patch.object(sys, "argv", ["qualification", "merge", "lab", "merge", source_ref, denied_ref]),
+                self.assertRaisesRegex(RuntimeError, denial),
             ):
                 QUALIFICATION["main"]()
         self.assertEqual(self.main(), self.baseline)
+        self.assertEqual(self.git(self.origin, "rev-parse", tag_ref), self.baseline)
 
         coordinator = RELEASE_CLI["Command"](self.state, config)
         actual_popen = subprocess.Popen

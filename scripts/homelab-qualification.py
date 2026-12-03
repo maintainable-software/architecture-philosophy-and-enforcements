@@ -532,10 +532,15 @@ def main():
         print(review(repository, args.source_ref, args.base_ref)[2])
     if args.action == "merge":
         registration = root.parent / "releases/lab/config.json"
-        if args.base_ref == "refs/heads/main" and registration.exists():
+        protected = None
+        if args.base_ref == "refs/heads/main":
+            protected = "Use release-merge for the registered fixture repository's main"
+        elif args.base_ref.startswith("refs/tags/release/"):
+            protected = "Release tags in the registered fixture repository are immutable"
+        if protected and registration.exists():
             common = git(repository, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()
             require(Path(common).resolve(strict=True) != Path(read_json(registration)["repository"]["path"]),
-                    "Use release-merge for the registered fixture repository's main")
+                    protected)
         print(merge_current_review(root, repository, args.target, args.run_id, args.source_ref, args.base_ref,
                                    boot_recovery=args.boot_recovery))
     return 0
