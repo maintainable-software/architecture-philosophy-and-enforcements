@@ -412,6 +412,49 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(self.lab.calls.count(("smoke", tip)), 1)
         self.assertEqual(self.tags(), {f"release/lab/{tip}": tip})
 
+    def test_retry_after_a_failed_copy_requires_proof_the_switch_never_started(self):
+        tip = self.commit("fix: retry a transfer failure")
+        self.push()
+        self.pass_report(tip, "unstarted")
+        with patch.object(self.lab, "activate", side_effect=OSError("copy failed before switch")):
+            held = self.controller.promote(tip, "unstarted", "http")
+
+        self.assertEqual(held["status"], "held")
+        self.assertEqual(self.lab.running["revision"], self.baseline)
+        expected_tags = {f"release/lab/{tip}": tip}
+        self.assertEqual(self.tags(), expected_tags)
+        with patch.object(self.lab, "prove_unstarted", return_value=False, create=True):
+            with self.assertRaisesRegex(ReleaseError, "switch was never issued"):
+                self.controller.retry_unstarted(tip, "unstarted", "http")
+        self.assertEqual(self.controller.status()["status"], "held")
+        with patch.object(self.lab, "prove_unstarted", return_value=True, create=True):
+            result = self.controller.retry_unstarted(tip, "unstarted", "http")
+
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(self.tags(), expected_tags)
+        self.assertEqual(self.lab.calls.count(("activate", tip)), 1)
+
+    def test_held_reboot_accepts_via_smoke_without_reactivating_the_proven_new_boot(self):
+        tip = self.commit("fix: reconcile a lost reboot acknowledgement")
+        self.push()
+        self.pass_report(tip, "lost-reboot-ack")
+        activate = self.lab.activate
+
+        def disconnect(manifest, run):
+            activate(manifest, run)
+            raise OSError("no reboot acknowledgement")
+
+        with patch.object(self.lab, "activate", side_effect=disconnect):
+            held = self.controller.promote(tip, "lost-reboot-ack", "http")
+
+        self.assertEqual(held["state"]["accepted"]["revision"], self.baseline)
+        self.assertEqual(held["state"]["serving"]["revision"], tip)
+        accepted = self.controller.reconcile_live()
+        self.assertEqual(accepted["state"]["accepted"]["revision"], tip)
+        self.assertIsNone(accepted["state"]["hold"])
+        self.assertEqual(self.lab.calls.count(("activate", tip)), 1)
+        self.assertEqual(self.lab.calls.count(("smoke", tip)), 1)
+
     def test_conflicting_release_tag_is_preserved_and_prevents_activation(self):
         tip = self.commit("feat: correct tag target")
         self.push()
