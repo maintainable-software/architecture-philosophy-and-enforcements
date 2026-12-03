@@ -81,7 +81,7 @@ in
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" "systemd-tmpfiles-setup.service" ];
-    unitConfig.ConditionPathExists = "${state}/volume.json";
+    unitConfig.ConditionPathExists = [ "${state}/volume.json" "${state}/format-done" ];
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${control} start";
