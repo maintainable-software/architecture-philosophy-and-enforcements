@@ -137,17 +137,32 @@ def handoff_installed(conn, domain, record, role, disk, dac, save):
     return domain
 
 
-def start_installed(domain, record, role, disk, site, dac):
+def start_installed(domain, record, role, disk, site, dac, *, backup_disk=None):
     require(record["guests"][role]["mode"] == "installed", "Installed startup requires completed domain handoff")
     verify_domain(domain, record, role, disk, dac)
+    attachment = record.get("backup_volume") if role == "builder" else None
+    require((attachment is None) == (backup_disk is None), "Builder backup volume must match startup intent")
     if not domain.isActive():
         with site.image(disk, writable=True) as descriptor:
             inspect_image(disk, descriptor, fresh=False)
-            start_from_descriptor(domain, record["guests"][role], disk, descriptor,
-                                  lambda: site.check_image(disk, descriptor))
+            if attachment is None:
+                start_from_descriptor(domain, record["guests"][role], disk, descriptor,
+                                      lambda: site.check_image(disk, descriptor))
+            else:
+                with site.image(backup_disk, writable=True) as backup_fd:
+                    inspect_image(backup_disk, backup_fd, fresh=False)
+
+                    def recheck():
+                        site.check_image(disk, descriptor)
+                        site.check_image(backup_disk, backup_fd)
+
+                    start_from_descriptor(domain, record["guests"][role], disk, descriptor, recheck,
+                                          backup=(attachment, backup_disk, backup_fd))
     require(domain.state(0)[0] in (1, 2), "Installed guest is paused/crashed; preserve it for reconciliation")
     verify_domain(domain, record, role, disk, dac)
-    return observe_descriptor_disk(domain, disk)
+    if backup_disk is None:
+        return observe_descriptor_disk(domain, disk)
+    return observe_descriptor_disk(domain, disk, backup_disk)
 
 
 def marker_script(value, *, create):
@@ -183,7 +198,9 @@ def verify_installed(state, record, role, manifest, key, save):
             result = observe_os(options, hostname, installation["descriptor"], manifest,
                                 record["configuration"]["network"]["gateway"],
                                 artifacts=installation["artifacts"] if initial else None,
-                                revision=installation["revision"] if initial else None)
+                                revision=installation["revision"] if initial else None,
+                                **({"backup_disk": record["backup_volume"]}
+                                   if role == "builder" and record.get("backup_volume") else {}))
             break
         except RuntimeError:
             if time.monotonic() >= deadline:

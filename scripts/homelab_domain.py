@@ -9,6 +9,21 @@ from homelab_lab_assets import check_nvram
 from homelab_network import OWNER_NS, owner_attributes
 
 
+def backup_attachment(record, role, mode):
+    return record.get("backup_volume") if role == "builder" and mode == "installed" else None
+
+
+def add_disk(devices, disk, target, boot_order):
+    image = ET.SubElement(devices, "disk", type="file", device="disk")
+    ET.SubElement(image, "driver", name="qemu", type="qcow2", cache="writeback", io="threads")
+    ET.SubElement(image, "source", file=disk["source"], fdgroup=disk["fdgroup"])
+    ET.SubElement(image, "backingStore")
+    ET.SubElement(image, "target", dev=target, bus="virtio")
+    ET.SubElement(image, "serial").text = disk["serial"]
+    if boot_order is not None:
+        ET.SubElement(image, "boot", order=boot_order)
+
+
 def domain_xml(record, role, disk, dac, *, mode=None):
     guest = record["guests"][role]
     mode = mode or guest.get("mode", "installer")
@@ -39,13 +54,10 @@ def domain_xml(record, role, disk, dac, *, mode=None):
     ET.SubElement(security, "label").text = f"+{dac['uid']}:+{dac['gid']}"
     devices = ET.SubElement(root, "devices")
     ET.SubElement(devices, "emulator").text = record["emulator"]
-    image = ET.SubElement(devices, "disk", type="file", device="disk")
-    ET.SubElement(image, "driver", name="qemu", type="qcow2", cache="writeback", io="threads")
-    ET.SubElement(image, "source", file=guest["source"], fdgroup=guest["fdgroup"])
-    ET.SubElement(image, "backingStore")
-    ET.SubElement(image, "target", dev="vda", bus="virtio")
-    ET.SubElement(image, "serial").text = disk["serial"]
-    ET.SubElement(image, "boot", order="2" if mode == "installer" else "1")
+    add_disk(devices, {**guest, "serial": disk["serial"]}, "vda", "2" if mode == "installer" else "1")
+    backup = backup_attachment(record, role, mode)
+    if backup is not None:
+        add_disk(devices, backup, "vdb", None)
     if mode == "installer":
         cdrom = ET.SubElement(devices, "disk", type="file", device="cdrom")
         ET.SubElement(cdrom, "driver", name="qemu", type="raw")
@@ -91,6 +103,21 @@ def optional_alias(node, name):
     return not children or (len(children) == 1 and children[0].tag == "alias"
                             and children[0].attrib == dict(name=name) and not list(children[0])
                             and not (children[0].text or "").strip())
+
+
+def verify_disk(image, disk, target, boot_order):
+    require({child.tag for child in image} <= {"driver", "source", "backingStore", "target", "serial", "boot", "alias", "address"},
+            "Unexpected disk mirroring, sharing, encryption or attachment policy")
+    boot = image.find("boot")
+    require(image.attrib == dict(type="file", device="disk") and image.find("driver").attrib ==
+            dict(name="qemu", type="qcow2", cache="writeback", io="threads")
+            and image.find("target").attrib == dict(dev=target, bus="virtio")
+            and image.findtext("serial") == disk["serial"]
+            and (boot.attrib if boot is not None else None) == (dict(order=boot_order) if boot_order else None),
+            "Disk type, serial, access or boot order changed")
+    exact_source(image.find("source"), dict(file=disk["source"], fdgroup=disk["fdgroup"]))
+    backing = image.find("backingStore")
+    require(backing is not None and not backing.attrib and not list(backing), "Disk must have no backing chain")
 
 
 def verify_domain_xml(xml, record, role, disk, dac, *, mode=None):
@@ -153,24 +180,16 @@ def verify_domain_xml(xml, record, role, disk, dac, *, mode=None):
                 f"Unexpected {kind} device")
     require(devices.findtext("emulator") == record["emulator"], "Recorded QEMU executable changed")
     images = devices.findall("disk")
-    require(len(images) == (2 if mode == "installer" else 1),
-            "Domain must contain exactly its root and selected installer media; backup stays detached")
+    backup = backup_attachment(record, role, mode)
+    count = 2 if mode == "installer" or backup is not None else 1
+    require(len(images) == count, "Domain has an unexpected disk or installer attachment")
     roots = [image for image in images if image.get("device") == "disk"]
     media = [image for image in images if image.get("device") == "cdrom"]
-    require(len(roots) == 1 and len(media) == (1 if mode == "installer" else 0), "Unexpected domain disk roles")
-    image = roots[0]
-    require({child.tag for child in image} <= {"driver", "source", "backingStore", "target", "serial", "boot", "alias", "address"},
-            "Unexpected disk mirroring, sharing, encryption or attachment policy")
-    require(image.attrib == dict(type="file", device="disk") and image.find("driver").attrib ==
-            dict(name="qemu", type="qcow2", cache="writeback", io="threads")
-            and image.find("target").attrib == dict(dev="vda", bus="virtio")
-            and image.findtext("serial") == disk["serial"]
-            and image.find("boot").attrib == dict(order="2" if mode == "installer" else "1")
-            and image.find("readonly") is None and image.find("shareable") is None,
-            "Root disk type, serial, access or boot order changed")
-    exact_source(image.find("source"), dict(file=guest["source"], fdgroup=guest["fdgroup"]))
-    backing = image.find("backingStore")
-    require(backing is not None and not backing.attrib and not list(backing), "Root must have no backing chain")
+    require(len(roots) == (2 if backup is not None else 1) and len(media) == (1 if mode == "installer" else 0),
+            "Unexpected domain disk roles")
+    verify_disk(roots[0], {**guest, "serial": disk["serial"]}, "vda", "2" if mode == "installer" else "1")
+    if backup is not None:
+        verify_disk(roots[1], backup, "vdb", None)
     if mode == "installer":
         cdrom = media[0]
         require({child.tag for child in cdrom} <= {"driver", "source", "backingStore", "target", "readonly", "boot", "alias", "address"}

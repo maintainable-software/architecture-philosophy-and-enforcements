@@ -71,15 +71,16 @@ def validate_installation(guest, role, disk, record):
                 "Installation lacks successful mounted-system evidence")
 
 
-def artifact_selections(role, descriptor, revision):
+def artifact_selections(role, descriptor, revision, *, recovery=False):
     require(set(descriptor) == DESCRIPTOR_FIELDS and descriptor["role"] == role
             and role in ("builder", "app"), "Unexpected public artifact descriptor")
     require(re.fullmatch(r"[0-9a-f]{40}", revision), "Bootstrap requires a full committed revision")
+    require(not recovery or role == "app", "Recovery selects only the lab app system")
     require(command("git", "-C", REPO, "cat-file", "-t", revision).strip() == "commit", "Release commit is unavailable")
     source = "git+" + REPO.as_uri() + "?rev=" + revision
     expression = "(builtins.getFlake " + json.dumps(source) + ").lib.mkGuardedDisko { descriptor = builtins.fromJSON "
     expression += json.dumps(json.dumps(descriptor, sort_keys=True)) + "; }"
-    host = "builder" if role == "builder" else "lab"
+    host = "lab-recovery" if recovery else {"builder": "builder", "app": "lab"}[role]
     return {
         "system": [source + "#nixosConfigurations." + host + ".config.system.build.toplevel"],
         "guard": ["--expr", expression],
@@ -103,11 +104,14 @@ def guard_interpreter(guard):
     return matched[1]
 
 
-def build_artifacts(state, role, descriptor, revision, report_dir):
-    selections = artifact_selections(role, descriptor, revision)
+def build_artifacts(state, role, descriptor, revision, report_dir, *, recovery=False):
+    selections = artifact_selections(role, descriptor, revision, **({"recovery": True} if recovery else {}))
     roots = state / "lab/gcroots" / ("install-" + role + "-" + uuid.uuid4().hex)
     private_directory(roots)
-    write_json(roots / "request.json", dict(revision=revision, descriptor=descriptor))
+    request = dict(revision=revision, descriptor=descriptor)
+    if recovery:
+        request["configuration"] = "lab-recovery"
+    write_json(roots / "request.json", request)
     outputs = {}
     for name, selection in selections.items():
         output = evaluate_artifact(selection)
@@ -141,9 +145,11 @@ def preflight(options, hostname, descriptor):
 
 
 def observe_os(options, hostname, descriptor, manifest, gateway, *, root="/", artifacts=None, revision=None,
-               recover_started=False):
+               recover_started=False, backup_disk=None):
     expected = dict(root=root, descriptor=descriptor, manifest=manifest, gateway=gateway,
                     system=artifacts["system"] if artifacts else None, revision=revision, recover_started=recover_started)
+    if backup_disk is not None:
+        expected["backup_disk"] = {key: backup_disk[key] for key in ("serial", "logical_bytes")}
     python = artifacts["python"] if root == "/mnt" else "/run/current-system/sw/bin/python3"
     script = ("sudo -n " if root == "/" else "") + shlex.join([python, "-I", "-", json.dumps(expected)])
     remote = ssh_result(options, hostname, script, user="operator" if root == "/" else "root",
@@ -162,9 +168,10 @@ def observe_os(options, hostname, descriptor, manifest, gateway, *, root="/", ar
     return result
 
 
-def verify_artifacts(descriptor, artifacts, revision, *, compiled=None):
+def verify_artifacts(descriptor, artifacts, revision, *, compiled=None, recovery=False):
     """Re-derive public artifact paths from the original full commit, never HEAD."""
     if compiled is not None:
+        require(not recovery, "Recovery must rederive its committed artifact paths on the workstation")
         # A credentialed builder runs an operator-selected immutable Nix output.
         # Its compiled contract has already evaluated these exact derivations;
         # it must not evaluate or execute build-writable source with credentials.
@@ -180,7 +187,8 @@ def verify_artifacts(descriptor, artifacts, revision, *, compiled=None):
                 "Installation artifacts differ from the immutable exact-source contract")
         require(artifacts.get("python") == guard_interpreter(artifacts["guard"]), "Guard interpreter changed")
         return
-    for name, selection in artifact_selections(descriptor["role"], descriptor, revision).items():
+    selection_options = {"recovery": True} if recovery else {}
+    for name, selection in artifact_selections(descriptor["role"], descriptor, revision, **selection_options).items():
         require(artifacts.get(name) == evaluate_artifact(selection), "Installation artifact differs from its committed contract")
     require(artifacts.get("python") == guard_interpreter(artifacts["guard"]), "Guard interpreter changed")
 
@@ -253,14 +261,15 @@ def observe_completed_installation(record, disk, manifest, key, evidence):
 
 def install_first(*, descriptor, artifacts, revision, manifest, key, credential, known_hosts,
                   sources, gateway, report_dir, begin, compiled=None, private_temporary_root=None,
-                  authentication_proof=None):
+                  authentication_proof=None, recovery=False):
     """Caller has positively enrolled this blank boot; no implicit retries are allowed."""
     role = descriptor["role"]
     hostname = role + ".lab.test"
     # Re-derive all selections from the exact commit before any key staging or
     # destructive invocation. A caller cannot substitute raw disko, another
     # role's system, a stale per-boot guard or different installer tooling.
-    verify_artifacts(descriptor, artifacts, revision, compiled=compiled)
+    verification_options = {"recovery": True} if recovery else {}
+    verify_artifacts(descriptor, artifacts, revision, compiled=compiled, **verification_options)
     require(credential in ("operator", "deployment"), "Unexpected bootstrap credential")
     private(key)
     require(" ".join(tool_output("ssh-keygen", "-y", "-P", "", "-f", key).split()[:2]) == manifest["ssh"][credential],

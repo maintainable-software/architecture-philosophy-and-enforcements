@@ -68,11 +68,11 @@ def ssh_options(known_hosts, key, *, authentication="publickey", log_level="ERRO
     return options
 
 
-def ssh_result(options, hostname, script, *, timeout=90, user="root", input_data=None):
+def ssh_result(options, hostname, script, *, timeout=90, user="root", input_data=None, input_limit=128 * 1024):
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("SSH_") and key not in ("DISPLAY", "BASH_ENV", "ENV")}
     require(user in ("root", "operator", "deploy"), "Unexpected SSH account")
-    require(input_data is None or len(input_data) <= 128 * 1024, "SSH script input exceeds its bound")
+    require(input_data is None or len(input_data) <= input_limit, "SSH script input exceeds its bound")
     process = subprocess.Popen([*options, user + "@" + hostname, script],
                                stdin=subprocess.DEVNULL if input_data is None else subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,

@@ -30,20 +30,20 @@
       enrollment = builtins.fromJSON (builtins.readFile ./infra/targets/lab/enrollment/identity.json);
       inventory = builtins.fromJSON (builtins.readFile ./infra/lab/installers.json);
       revision = self.rev or null;
-      mkInstalledHost = role: module: nixpkgs.lib.nixosSystem {
+      mkInstalledHost = role: workload: module: nixpkgs.lib.nixosSystem {
         inherit system;
         specialArgs = {
           homelabRole = role;
           homelabEnrollment = enrollment;
           homelabInventory = inventory;
           homelabRevision = revision;
-          homelabWorkload = "http";
+          homelabWorkload = workload;
           homelabInstaller = nixos-anywhere.packages.${system}.default;
         };
-        modules = [ module ] ++ nixpkgs.lib.optional (role == "builder") sops-nix.nixosModules.sops;
+        modules = [ module ] ++ nixpkgs.lib.optional (role == "builder" || workload == "state") sops-nix.nixosModules.sops;
       };
-      builder = mkInstalledHost "builder" ./infra/hosts/builder.nix;
-      lab = mkInstalledHost "app" ./infra/hosts/lab.nix;
+      builder = mkInstalledHost "builder" "http" ./infra/hosts/builder.nix;
+      lab = mkInstalledHost "app" "http" ./infra/hosts/lab.nix;
       installer = nixpkgs.lib.nixosSystem {
         inherit system;
         # Keep enrollment resolution lazy: the shell, diagnostics, probe, and
@@ -68,6 +68,7 @@
       nixosConfigurations = {
         inherit builder lab;
         lab-installer = installer;
+        lab-recovery = mkInstalledHost "app" "state" ./infra/hosts/lab.nix;
       };
 
       # Build from a full clean Git revision. The only parameter is a public
@@ -117,6 +118,7 @@
           pkgs.openssl
           (pkgs.python3.withPackages (ps: [ ps.libvirt-python ]))
           pkgs.qemu_kvm
+          pkgs.restic
           pkgs.sops
           pkgs.trivy
           pkgs.util-linux

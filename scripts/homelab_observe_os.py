@@ -159,7 +159,7 @@ def check_permissions(root):
                 and (directory or info.st_nlink == 1), "Installed root/key ownership or permissions differ")
 
 
-def inspect_root_disk(descriptor, prefix):
+def inspect_root_disk(descriptor, prefix, backup_disk=None):
     if prefix == "/mnt":
         mounts = [line.split()[4] for line in Path("/proc/self/mountinfo").read_text().splitlines()]
         require(sorted(mount for mount in mounts if mount == prefix or mount.startswith(prefix + "/"))
@@ -167,7 +167,13 @@ def inspect_root_disk(descriptor, prefix):
     data = json.loads(command("lsblk", "--json", "--bytes", "--paths", "--output",
                               "NAME,PATH,SERIAL,SIZE,TYPE,FSTYPE,PARTLABEL,MOUNTPOINTS"))
     roots = [device for device in data["blockdevices"] if device.get("type") == "disk"]
-    require(len(roots) == 1, "Expected one installed root disk; backup must remain detached")
+    if backup_disk is not None:
+        require(prefix == "/" and descriptor["role"] == "builder", "Only the installed builder may attach backups")
+        attached = [disk for disk in roots if disk.get("serial") == backup_disk["serial"]]
+        require(len(attached) == 1 and attached[0].get("size") == backup_disk["logical_bytes"],
+                "Installed builder backup disk differs from the enrolled attachment")
+        roots.remove(attached[0])
+    require(len(roots) == 1, "Unexpected additional installed disk")
     disk = roots[0]
     require(disk.get("serial") == descriptor["serial"] and disk.get("size") == descriptor["logical_bytes"],
             "Installed root serial/capacity differs from the enrolled disk")
@@ -336,7 +342,7 @@ def observe_root(expected):
     elif expected.get("system"):
         require(boot != descriptor["boot_id"], "Initial installed boot did not leave the installer")
     peer = network_identity(descriptor, expected["gateway"])
-    disk = inspect_root_disk(descriptor, prefix)
+    disk = inspect_root_disk(descriptor, prefix, expected.get("backup_disk"))
     check_permissions(root)
     system = rooted_store_path(root, "/nix/var/nix/profiles/system")
     if expected.get("system"):

@@ -58,7 +58,8 @@ permanent host/age identities pass through private tmpfs after strict SSH checks
 Successful installation is inspected before graceful shutdown and an inactive
 disk-only definition change; installed SSH uses the enrolled operator account.
 The app remains a blank installer. --installers-only is allowed only before
-either role has an installation intent. No command attaches the backup disk.
+either role has an installation intent. M6 backup-volume changes use the separate
+journaled volume command.
 The actual nested KVM test is a separate acceptance step on the installed builder.
 
 The source inventory is infra/lab/installers.json. Private network/domain UUIDs,
@@ -165,7 +166,8 @@ def observe_domains(conn, record, inventory):
         if domain is not None:
             observed["state"] = domain.state(0)
             if domain.isActive():
-                observed["disk"] = observe_descriptor_disk(domain, disks[role])
+                backup = disks["backup"] if role == "builder" and record.get("backup_volume") else None
+                observed["disk"] = observe_descriptor_disk(domain, disks[role], backup)
         observations[role] = observed
     return observations
 
@@ -235,7 +237,9 @@ def lab_up(state, args, operation, revision, report, save_report, report_dir):
                     domain = handoff_installed(conn, domain, record, role, disk, dac, save)
                     report["guests"][role]["resources"] = resource_observation(
                         inventory, site, starting_mib=0 if domain.isActive() else config["guests"][role]["memory_mib"])
-                    report["guests"][role]["live_disk"] = start_installed(domain, record, role, disk, site, dac)
+                    backup = disks["backup"] if role == "builder" and record.get("backup_volume") else None
+                    report["guests"][role]["live_disk"] = start_installed(domain, record, role, disk, site, dac,
+                                                                         backup_disk=backup)
                     report["guests"][role]["installed"] = verify_installed(state, record, role, manifest, key, save)
                     save_report()
                     continue

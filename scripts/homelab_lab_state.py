@@ -83,6 +83,13 @@ def load_lab(state):
     return read_json(path)
 
 
+def backup_volume(state, disk):
+    allocation = disk["allocation_id"]
+    return dict(allocation_id=allocation, serial=disk["serial"], logical_bytes=disk["logical_bytes"],
+                source=str(state / "lab" / f"fd-only-{allocation}.qcow2"),
+                fdgroup="backup_" + uuid.UUID(allocation).hex)
+
+
 def validate_lab(record, config, manifest, inventory, state):
     require(record.get("schema_version") == 1 and record.get("target") == "lab"
             and record.get("configuration") == config
@@ -95,6 +102,11 @@ def validate_lab(record, config, manifest, inventory, state):
             and emulator.name == "qemu-system-x86_64", "Invalid pinned QEMU executable")
     require(set(record["guests"]) == {"builder", "app"}, "Unexpected owned domain roles")
     disks = {disk["role"]: disk for disk in inventory["disks"]}
+    if record.get("backup_volume") is not None:
+        require(record["backup_volume"] == backup_volume(state, disks["backup"])
+                and disks["backup"]["phase"] == "ready"
+                and record["guests"]["builder"].get("installation", {}).get("phase") == "booted",
+                "Backup attachment differs from the owned volume or installed builder")
     identities = [record["network"]["uuid"]]
     macs = [record["network"]["mac"]]
     for role, guest in record["guests"].items():

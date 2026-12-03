@@ -1,6 +1,6 @@
 { config, lib, pkgs, homelabEnrollment, homelabInventory, homelabInstaller, ... }:
 {
-  imports = [ ../modules/installed-boot.nix ../modules/installed-access.nix ];
+  imports = [ ../modules/installed-boot.nix ../modules/installed-access.nix ../modules/homelab-backup-builder.nix ];
 
   users.groups.build = { };
   users.groups.deploy = { };

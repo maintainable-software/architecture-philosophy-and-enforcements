@@ -17,10 +17,15 @@ in
         target = import ../targets/lab/http-fixture.nix { inventory = homelabInventory; };
         revision = homelabRevision;
       }
+    else if homelabWorkload == "state" then
+      import ../tests/homelab-state.nix {
+        revision = homelabRevision;
+        requiredFormat = builtins.fromJSON (builtins.readFile ../tests/homelab-state-format);
+      }
     else
       assert homelabWorkload == "headless";
       import ../tests/headless-fixture.nix { revision = homelabRevision; })
-  ];
+  ] ++ lib.optional (homelabWorkload == "state") ../modules/homelab-backup-app.nix;
   # Observable OS-only generation B; accepted generation A used 10.
   boot.kernel.sysctl."vm.swappiness" = 20;
   users.groups.deploy = { };

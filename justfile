@@ -99,8 +99,53 @@ smoke target revision:
 
 # Manually recover the previous compatible release and hold automation.
 rollback-previous target reason="Manual recovery requested":
-    @python3 -B scripts/homelab-release.py rollback "$@"
+    @python3 -B scripts/homelab-m6.py rollback "$@"
 
 # Clear a recovered hold after validating a fresh qualification on corrected main.
 release-resume target run_id:
     @python3 -B scripts/homelab-release.py resume "$@"
+
+# Build and install the backup endpoint on the enrolled builder.
+m6-builder target revision:
+    @python3 -B scripts/homelab-m6.py builder "$@"
+
+# Cold-attach or detach the enrolled backup volume without formatting it.
+m6-volume target mode:
+    @python3 -B scripts/homelab-m6.py volume "$@"
+
+# Explicitly initialize, or start and validate, the enrolled Restic endpoint.
+m6-repository target mode:
+    @python3 -B scripts/homelab-m6.py repository "$@"
+
+# Activate or retry an exact committed state fixture release without changing the M5 hold.
+m6-release target revision:
+    @python3 -B scripts/homelab-m6.py release "$@"
+
+# Take and independently verify an on-demand snapshot of the state fixture.
+backup target:
+    @python3 -B scripts/homelab-m6.py backup "$@"
+
+# Read accepted snapshot identities from the independently pinned repository.
+backup-snapshots target:
+    @python3 -B scripts/homelab-m6.py snapshots "$@"
+
+# Allocate and verify a blank replacement while leaving the original active.
+prepare-blank target:
+    @python3 -B scripts/homelab_recovery.py prepare-blank "$@"
+
+# Restore the exact release and accepted state on the prepared replacement.
+restore target revision snapshot:
+    @python3 -B scripts/homelab_recovery.py restore "$@"
+
+# Rehearse interrupted restore, verified retry, reboot persistence, and handback.
+test-recovery target revision snapshot:
+    @python3 -B scripts/homelab_recovery.py test-recovery "$@"
+
+recovery-status target:
+    @python3 -B scripts/homelab_recovery.py status "$@"
+
+recovery-retry target revision snapshot:
+    @python3 -B scripts/homelab_recovery.py retry "$@"
+
+recovery-handback target revision snapshot:
+    @python3 -B scripts/homelab_recovery.py handback "$@"

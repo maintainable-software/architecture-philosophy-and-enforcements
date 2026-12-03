@@ -25,7 +25,7 @@ def connection():
         conn.close()
 
 
-def start_from_descriptor(domain, guest, disk, descriptor, recheck, *, paused=False):
+def start_from_descriptor(domain, guest, disk, descriptor, recheck, *, paused=False, backup=None):
     """Domain must be looked up/defined on the still-open association connection.
 
     libvirt v12.8: virDomainFDAssociate retains the group only for that connection.
@@ -33,18 +33,23 @@ def start_from_descriptor(domain, guest, disk, descriptor, recheck, *, paused=Fa
     See https://libvirt.org/formatdomain.html and virDomainFDAssociate API docs.
     """
     require(not domain.isActive() and not domain.hasManagedSaveImage(0), "Cold start requires a shutoff domain without managed save")
-    require((fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE) == os.O_RDWR,
-            "QEMU requires the checked writable image descriptor")
-    require(identity(os.fstat(descriptor)) == disk["file_identity"], "Startup descriptor differs from the enrolled file")
-    source = Path(guest["source"])
-    require(not source.exists() and not source.is_symlink(), "Descriptor-only source must stay absent")
+    attachments = [(guest, disk, descriptor)]
+    if backup is not None:
+        attachments.append(backup)
+    for spec, owned, fd in attachments:
+        require((fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE) == os.O_RDWR,
+                "QEMU requires the checked writable image descriptor")
+        require(identity(os.fstat(fd)) == owned["file_identity"], "Startup descriptor differs from the enrolled file")
+        source = Path(spec["source"])
+        require(not source.exists() and not source.is_symlink(), "Descriptor-only source must stay absent")
     flags = 0
     if paused:
         import libvirt
 
         flags = libvirt.VIR_DOMAIN_START_PAUSED
     recheck()
-    domain.FDAssociate(guest["fdgroup"], [descriptor], 0)
+    for spec, _, fd in attachments:
+        domain.FDAssociate(spec["fdgroup"], [fd], 0)
     domain.createWithFlags(flags)
     recheck()  # A hostile rename cannot redirect the FD; retain the VM on detected drift.
     require(domain.isActive(), "Descriptor-bound domain did not start")
@@ -61,12 +66,23 @@ def qmp(domain, execute, arguments=None):
     return reply["return"]
 
 
-def observe_descriptor_disk(domain, disk):
+def observe_descriptor_disk(domain, disk, backup=None):
     """Observe the live block graph without offline qemu-img or bypassing locks."""
     blocks = qmp(domain, "query-block")
     matches = [item for item in blocks if item.get("inserted", {}).get("drv") == "qcow2"]
-    require(len(matches) == 1, "Expected exactly one live qcow2 root")
-    inserted = matches[0]["inserted"]
+    require(len(matches) == (2 if backup is not None else 1), "Unexpected number of live qcow2 disks")
+    if backup is None:
+        return observe_block(domain, disk, matches[0]["inserted"])
+    by_device = {item.get("qdev"): item["inserted"] for item in matches}
+    devices = [f"/machine/peripheral/virtio-disk{index}/virtio-backend" for index in range(2)]
+    require(set(by_device) == set(devices), "QEMU block graph disagrees with the builder disk targets")
+    root = observe_block(domain, disk, by_device[devices[0]])
+    root["backup"] = observe_block(domain, backup, by_device[devices[1]])
+    require(root["filename"] != root["backup"]["filename"], "Builder root and backup share a QEMU FD set")
+    return root
+
+
+def observe_block(domain, disk, inserted):
     filename = inserted.get("file", "")
     require(re.fullmatch(r"/dev/fdset/[0-9]+", filename) and inserted.get("ro") is False
             and inserted.get("image", {}).get("virtual-size") == disk["logical_bytes"]

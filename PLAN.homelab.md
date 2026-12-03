@@ -350,6 +350,56 @@ In the recorded OS-only run, generation A set `vm.swappiness` to 10 and B
 changed it to 20. Both observations are preserved in the checkpoint. They establish
 OS activation and persistence. Fixture qualification and recovery start at M3.
 
+### Stateful fixture recovery
+
+Run the M6 commands from the enrolled workstation inside `nix develop`. Use a
+committed revision containing the `lab-recovery` configuration. It runs the
+headless state fixture, with its append-only records and declared format in
+`/var/lib/homelab/state-fixture`. The SSH and age identities come from enrollment.
+The M5 release controller retains its hold during the manual fixture run.
+
+```sh
+just m6-builder lab "$REVISION"
+just m6-volume lab attach
+just m6-repository lab init
+just m6-release lab "$FORMAT_1_REVISION"
+just backup lab
+just backup-snapshots lab
+```
+
+Use `m6-repository lab start` to validate an initialized volume and repository.
+`backup` prints the full accepted payload snapshot ID. `backup-snapshots` reads
+acceptance records through the independent workstation kit at
+`nixos-homelab/recovery/m6-backup/` under the operator state directory. Keep that
+directory together with the enrollment kit at `nixos-homelab/recovery/lab/`.
+Both guest access and repository access depend on pinned enrollment. The backup
+timer is daily and persistent. Its service and manual backup refuse held state.
+Backup acceptance requires a successful full export and verified Restic readback.
+
+```sh
+just prepare-blank lab
+just restore lab "$REVISION" "$SNAPSHOT"
+just recovery-handback lab "$REVISION" "$SNAPSHOT"
+
+just test-recovery lab "$REVISION" "$SCHEDULED_SNAPSHOT"
+```
+
+`restore` leaves the verified replacement serving. `test-recovery` also
+exercises a staged interruption, retries it, reboots the replacement and hands
+back to the original. The revision must match the accepted snapshot and the
+original fixture release. After an unexpected interruption, inspect the journal,
+`just recovery-status lab`, and the retained private evidence. Reconcile the
+journal against the actual disk and guest before using
+`just recovery-retry lab REV SNAPSHOT` with the original inputs. The preparation
+step never formats the enrolled disk.
+
+`just rollback-previous lab` checks the current state format against the
+recorded previous M6 generation. A transition to format 2 fences appenders,
+verifies a pre-change snapshot, and keeps the fence through migration and
+read-only smoke. After a controlled hook failure, retry the same exact release
+with `just m6-release lab REV`. A rollback that cannot read the current format
+fails while the current acknowledged records remain on the enrolled disk.
+
 ## Full local acceptance run
 
 Use an isolated local release repository and an enrolled lab target playing production. Create retrievable fixture commits and give each run a unique ID. Label the known-good HTTP release **A**, the deliberately failing candidate **F** and the next passing tip **B**. Record the full SHAs, output paths and starting release. These labels are local to the fixture run. Run the drills on owned disks and preserve the original M2 disk offline for any blank-disk exercise.
