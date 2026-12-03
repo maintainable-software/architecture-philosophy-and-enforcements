@@ -265,6 +265,7 @@ just release-status lab
 just smoke lab "$EXPECTED"
 just promote lab "$REVISION" "$PASSING_RUN_ID"
 just release-retry-unstarted lab "$REVISION" "$PASSING_RUN_ID"
+just release-reconcile lab
 just rollback-previous lab "Reason for recovery"
 just release-resume lab "$CORRECTED_RUN_ID"
 just promote lab "$CORRECTED_REVISION" "$CORRECTED_RUN_ID"
@@ -273,8 +274,10 @@ just promote lab "$CORRECTED_REVISION" "$CORRECTED_RUN_ID"
 Resume requires a passing rehearsal for corrected main against the recovered
 baseline. A retry of a held tagged candidate requires the original passing
 report, the unchanged pinned pre-activation observation and builder evidence
-that it never issued the switch. The retained enrolled disk and marker identify the compatible
-stateless fixtures. A tracked `infra/tests/homelab-fixture` selects `http` or
+that it never issued the switch. Reconcile an activation whose outcome was
+unknown by observing the pending release's exact new boot and passing smoke.
+The retained enrolled disk and marker identify the compatible stateless
+fixtures. A tracked `infra/tests/homelab-fixture` selects `http` or
 `headless` on a newline-terminated line. Historical HTTP revisions omit it.
 Headless smoke reads the running unit's revision and boot ID over pinned SSH.
 Run `just qualify lab REV RUN_ID --boot-recovery` to include the disposable

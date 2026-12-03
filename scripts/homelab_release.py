@@ -333,7 +333,7 @@ class ReleaseController:
             return self._held(state, reason, f"{error}; pinned observation failed: {observe_error}", tip, run, None)
         return self._held(state, reason, str(error), tip, run, observation)
 
-    def _finish_activation(self, state, manifest, observation, run, *, rollback=False):
+    def _finish_activation(self, state, manifest, observation, run, *, rollback=False, clear_hold=False):
         pending = state["pending"]
         try:
             if pending["phase"] == "activating":
@@ -344,10 +344,12 @@ class ReleaseController:
             return self._observed_failure(state, "smoke-failed", error, pending["main"], run)
         if rollback:
             state["hold"]["recovered"] = True
+        if clear_hold:
+            state["hold"] = None
         status = "rolled-back" if rollback else "accepted"
         return self._record_acceptance(state, manifest, observed, smoke, run, status)
 
-    def _reconcile_promotion(self, state, requested):
+    def _reconcile_promotion(self, state, requested, *, clear_hold=False):
         run = self._run_directory("reconcile")
         pending = state["pending"]
         manifest = pending["manifest"]
@@ -362,7 +364,7 @@ class ReleaseController:
             self._verify_retained(state, run, (manifest,))
         except Exception as error:
             return self._held(state, "artifact-check-failed", str(error), pending["main"], run, observation)
-        result = self._finish_activation(state, manifest, observation, run)
+        result = self._finish_activation(state, manifest, observation, run, clear_hold=clear_hold)
         if result["status"] == "accepted" and manifest["revision"] != requested:
             result["status"] = "reconciled"
         return result
@@ -475,6 +477,16 @@ class ReleaseController:
             pending["phase"] = "tagged"
             self._save(state)
         return self.promote(revision, run_id, workload)
+
+    def reconcile_live(self):
+        with target_lock(self.root, self.target):
+            state = self._load()
+            self._sync_baseline(state)
+            pending = state["pending"]
+            require(state["hold"] and state["hold"]["reason"] == "activation-unknown" and pending
+                    and pending["kind"] == "promote" and pending["phase"] == "activating",
+                    "There is no interrupted promotion to reconcile through a pinned boot")
+            return self._reconcile_promotion(state, pending["manifest"]["revision"], clear_hold=True)
 
     def rollback_previous(self, reason):
         require(isinstance(reason, str) and reason.strip() and len(reason) <= 1024, "Record the reason for manual rollback")

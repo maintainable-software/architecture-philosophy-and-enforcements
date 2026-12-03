@@ -139,8 +139,18 @@ def switch(request):
         raise RuntimeError("Acceptance drill interrupted the operation after the real switch and before reboot")
     report["status"] = "reboot"
     write_json(directory / "report.json", report)
-    activate(options, "reboot", contract, directory)
-    report["status"] = "reboot-requested"
+    try:
+        activate(options, "reboot", contract, directory)
+        report["status"] = "reboot-requested"
+    except RuntimeError:
+        receipt = read_json(directory / "activation-reboot.json")
+        status = json.loads(receipt["stdout"].splitlines()[0]) if receipt.get("stdout") else {}
+        require(receipt.get("returncode") == 255 and status.get("stage") == "sudo-policy"
+                and status.get("action") == "reboot" and status.get("returncode") == 0,
+                "The reboot request did not reach the enrolled activation helper")
+        # A reboot may close SSH before it can return an exit code. The
+        # workstation still requires a new pinned boot of this exact closure.
+        report["status"] = "reboot-awaiting-boot-observation"
     write_json(directory / "report.json", report)
     return dict(report, evidence=str(directory / "report.json"))
 

@@ -332,6 +332,8 @@ class Command:
             run_id, = args
             controller, workload = self.inputs(run_id)
             result = controller.resume(run_id, workload)
+        elif action == "reconcile":
+            result = self.controller().reconcile_live()
         else:
             reason, = args
             result = self.controller().rollback_previous(reason)
@@ -369,7 +371,7 @@ def main(argv):
         "init": ("target", "repository", "start", "ca"), "install": ("commit",), "receive": ("repository",),
         "pre-receive": (), "post-receive": (), "event": ("event_id",), "merge": ("target", "run_id", "source_ref"),
         "promote": ("target", "revision", "run_id"), "retry-unstarted": ("target", "revision", "run_id"),
-        "rollback": ("target", "reason"), "resume": ("target", "run_id"),
+        "rollback": ("target", "reason"), "resume": ("target", "run_id"), "reconcile": ("target",),
         "status": ("target",), "smoke": ("target", "revision"),
     }
     for action, names in arguments.items():
@@ -377,8 +379,8 @@ def main(argv):
         for name in names:
             child.add_argument(name)
     journaled = actions.add_parser("journaled")
-    journaled.add_argument("operation", choices=("promote", "retry-unstarted", "rollback", "resume"))
-    journaled.add_argument("args", nargs="+")
+    journaled.add_argument("operation", choices=("promote", "retry-unstarted", "rollback", "resume", "reconcile"))
+    journaled.add_argument("args", nargs="*")
     args = parser.parse_args(argv)
     require(getattr(args, "target", "lab") == "lab", "Only the enrolled lab target is registered")
     state = state_directory()
