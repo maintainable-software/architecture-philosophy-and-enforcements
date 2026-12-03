@@ -2,9 +2,11 @@
 
 import argparse
 import fcntl
+import grp
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
@@ -112,7 +114,10 @@ def save_format_state(path, expected):
 
 
 def format_volume(expected):
-    intent, _ = format_state(expected)
+    intent, done = format_state(expected)
+    if done:
+        filesystem_identity(expected, device_identity(expected))
+        return
     require(not intent and not mounted_at(MOUNT), "Backup volume format already attempted or target is mounted")
     device = device_identity(expected)
     require(not any(device["mountpoints"] or []), "Backup volume is in use")
@@ -194,15 +199,17 @@ def start(expected, uid, gid):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--uid", required=True, type=int)
-    parser.add_argument("--gid", required=True, type=int)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--user", required=True)
     parser.add_argument("--authorized-key", required=True)
     parser.add_argument("action", choices=("format", "start", "guard", "authorized-key"))
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        require(os.geteuid() == 0 and args.uid > 0 and args.gid > 0, "Backup volume guard requires root")
+        account = pwd.getpwnam(args.user)
+        group = grp.getgrnam(args.user)
+        require(os.geteuid() == 0 and account.pw_uid > 0 and account.pw_gid == group.gr_gid > 0,
+                "Backup volume guard requires root and a dedicated backup account")
         expected = enrollment()
         if args.action in ("format", "start"):
             with (STATE / "volume-lock").open("a+b") as lock:
@@ -210,9 +217,9 @@ def main():
                 if args.action == "format":
                     format_volume(expected)
                 else:
-                    start(expected, args.uid, args.gid)
+                    start(expected, account.pw_uid, group.gr_gid)
         else:
-            guard_repository(expected, args.uid)
+            guard_repository(expected, account.pw_uid)
             if args.action == "authorized-key":
                 print(f"restrict {args.authorized_key}")
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:

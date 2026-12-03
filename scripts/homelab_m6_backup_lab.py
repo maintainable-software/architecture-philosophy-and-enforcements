@@ -68,7 +68,9 @@ def volume(lab, attach):
         report["installed"] = verify_installed(lab.state, profile, "builder", manifest, key, save)
         report.update(status="verified", phase="booted", evidence=str(report_path))
         write_json(report_path, report)
-        return report
+        return dict(status="verified", attached=attach, serial=backup["serial"],
+                    allocation_id=backup["allocation_id"], builder_boot=report["installed"]["boot_id"],
+                    evidence=str(report_path))
 
 
 def install_remote_file(lab, role, path, data):
