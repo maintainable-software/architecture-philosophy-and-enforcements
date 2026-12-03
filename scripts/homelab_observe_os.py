@@ -206,7 +206,7 @@ def network_identity(descriptor, gateway):
     return peers[0]
 
 
-def verify_ssh_policy(output, role, ssh_users=None):
+def ssh_settings(output):
     policy = {}
     for line in output.splitlines():
         fields = line.split(maxsplit=1)
@@ -215,6 +215,11 @@ def verify_ssh_policy(output, role, ssh_users=None):
     # sshd -T may repeat AllowUsers; no earlier user or scalar may be hidden by
     # a later line, including a differently cased directive name.
     users = {user for value in policy.get("allowusers", []) for user in value.split()}
+    return policy, users
+
+
+def verify_ssh_policy(output, role, ssh_users=None):
+    policy, users = ssh_settings(output)
     allowed = ({"operator", "deploy"} if role == "app" else {"operator"}) if ssh_users is None else set(ssh_users)
     require(all(policy.get(name) == [value] for name, value in {
         "passwordauthentication": "no", "kbdinteractiveauthentication": "no", "permitrootlogin": "no",
@@ -223,6 +228,19 @@ def verify_ssh_policy(output, role, ssh_users=None):
             "Installed SSH policy differs from enrolled administrative access")
     if ssh_users is not None:
         require(policy.get("disableforwarding") == ["yes"], "Source-scoped administrative SSH must disable forwarding")
+
+
+def verify_installed_ssh_policy(system, role, expected):
+    users = expected.get("ssh_users")
+    if role == "app" and users is None and "builder_ipv4" in expected:
+        # Select the legacy or source-scoped policy from the immutable generation.
+        # A change in the live sshd configuration cannot select the legacy policy.
+        packaged = command("sshd", "-T", "-f", system + "/etc/ssh/sshd_config")
+        _, declared = ssh_settings(packaged)
+        if declared != {"operator", "deploy"}:
+            users = ["operator@" + expected["gateway"], "deploy@" + expected["builder_ipv4"]]
+        verify_ssh_policy(packaged, role, users)
+    verify_ssh_policy(command("sshd", "-T"), role, users)
 
 
 def private_runtime_file(path, *, directory=False):
@@ -367,7 +385,7 @@ def observe_root(expected):
     boot_entry = verify_boot_entry(root, system)
     if prefix == "/":
         command("systemctl", "is-active", "homelab-enrolled-identity.service", "sshd.service")
-        verify_ssh_policy(command("sshd", "-T"), role, expected.get("ssh_users"))
+        verify_installed_ssh_policy(system, role, expected)
     return dict(schema_version=1, role=role, domain_uuid=domain, boot_id=boot, system=system,
                 revision=release["revision"], disk=disk, mac=peer[1], ipv4=peer[2],
                 host_key_verified=True, age_recipient_verified=True, permissions_verified=True,

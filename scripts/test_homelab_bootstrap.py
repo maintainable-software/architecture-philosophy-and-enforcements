@@ -20,7 +20,7 @@ from homelab_domain import domain_xml, verify_domain_xml
 from homelab_install import descriptor_for, validate_installation
 from homelab_install_transport import install_over_forward, stage_identity, verified_forward
 from homelab_installer_ssh import ssh_options
-from homelab_observe_os import in_root, network_identity, verify_ssh_policy
+from homelab_observe_os import in_root, network_identity, verify_installed_ssh_policy, verify_ssh_policy
 from homelab_ssh_proxy import relay
 from test_homelab_lifecycle import boot_identity, fixture
 
@@ -117,6 +117,16 @@ class InstallationIntentTests(unittest.TestCase):
         self.assertIsNone(observe.call_args.kwargs["revision"])
         self.assertNotIn(b"O_CREAT", remote.call_args.kwargs["input_data"])
         self.assertEqual(result["revision"], "b" * 40)
+
+    def test_routine_app_observation_uses_the_enrolled_builder_address_for_ssh(self):
+        record, _ = installation_fixture("booted")
+        record["guests"]["app"]["installation"] = {"phase": "booted", "descriptor": {"role": "app"}}
+        record["configuration"]["guests"]["builder"]["ipv4"] = "192.168.10.17"
+        with patch("homelab_bootstrap.permanent_hosts", return_value=Path("/private/hosts")), \
+             patch("homelab_bootstrap.observe_os", return_value={}) as observe, \
+             patch("homelab_bootstrap.ssh_result", return_value=SimpleNamespace(returncode=255, stderr=b"Permission denied")):
+            verify_installed(Path("/private"), record, "app", {}, Path("/private/key"), Mock())
+        self.assertEqual(observe.call_args.kwargs["builder_ipv4"], "192.168.10.17")
 
 
 class InstalledDomainTests(unittest.TestCase):
@@ -303,6 +313,20 @@ class InstalledSshPolicyTests(unittest.TestCase):
 
     def test_lowercase_policy_accepts_users_on_one_line(self):
         verify_ssh_policy(self.scalar_policy.lower() + "allowusers operator deploy\n", "app")
+
+    def test_installed_app_uses_the_ssh_policy_packaged_with_its_generation(self):
+        system = "/nix/store/" + "a" * 32 + "-nixos-system-app"
+        expected = {"gateway": "192.168.100.1", "builder_ipv4": "192.168.100.10"}
+        legacy = self.scalar_policy + "AllowUsers operator deploy\n"
+        scoped = self.scalar_policy + "AllowUsers operator@192.168.100.1 deploy@192.168.100.10\nDisableForwarding yes\n"
+        for policy in (legacy, scoped):
+            with self.subTest(policy=policy), patch("homelab_observe_os.command", side_effect=[policy, policy]) as sshd:
+                verify_installed_ssh_policy(system, "app", expected)
+                self.assertEqual(sshd.call_args_list[0].args, ("sshd", "-T", "-f", system + "/etc/ssh/sshd_config"))
+                self.assertEqual(sshd.call_args_list[1].args, ("sshd", "-T"))
+        with patch("homelab_observe_os.command", side_effect=[scoped, legacy]), self.assertRaisesRegex(
+                RuntimeError, "Installed SSH policy"):
+            verify_installed_ssh_policy(system, "app", expected)
 
     def test_recovery_requires_exact_scoped_admin_sources_and_disabled_forwarding(self):
         scoped = ["operator@192.168.100.1", "deploy@192.168.100.10"]

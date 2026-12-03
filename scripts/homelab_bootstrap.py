@@ -192,6 +192,11 @@ def verify_installed(state, record, role, manifest, key, save, *, ssh_users=None
     hosts = permanent_hosts(state / "lab/installed-trust", role, manifest,
                             record["configuration"]["guests"][role]["ipv4"])
     options = ssh_options(hosts, key)
+    ssh_policy = {}
+    if ssh_users is not None:
+        ssh_policy["ssh_users"] = ssh_users
+    elif role == "app":
+        ssh_policy["builder_ipv4"] = record["configuration"]["guests"]["builder"]["ipv4"]
     deadline = time.monotonic() + 240
     while True:
         try:
@@ -199,7 +204,7 @@ def verify_installed(state, record, role, manifest, key, save, *, ssh_users=None
                                 record["configuration"]["network"]["gateway"],
                                 artifacts=installation["artifacts"] if initial else None,
                                 revision=installation["revision"] if initial else None,
-                                **({"ssh_users": ssh_users} if ssh_users is not None else {}),
+                                **ssh_policy,
                                 **({"backup_disk": record["backup_volume"]}
                                    if role == "builder" and record.get("backup_volume") else {}))
             break

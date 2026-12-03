@@ -4,7 +4,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Infrastructure comes first.** Prove the release and recovery workflow with test fixtures. Use a mock server, a file in place of a database, or a command with a controlled outcome wherever those provide the needed observation. Exercise real infrastructure operations when their behavior is the subject of the test. The [full local acceptance run](#full-local-acceptance-run) defines when the infrastructure stands.
 
-Milestones M1–M6 have each passed. For full-plan acceptance, the [current checkpoint](PROGRESS.homelab.md) calls for redeploying corrected main after rollback and then verifying both guests after a joint cold start. Preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. The local lab plays the production role in rehearsals.
+Milestones M1–M6 have each passed. Corrected local fixture main has been promoted after rollback. The [current checkpoint](PROGRESS.homelab.md) records the remaining joint cold-start verification. Preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. The local lab plays the production role in rehearsals.
 
 On 2026-12-03 the company GitLab project runner passed checkout and then requested [disposable qualification](#disposable-qualification) for an exact pipeline commit. The workstation controller verified the SHA over HTTPS, confirmed guest and disk removal, and returned success to GitLab. The next GitLab integration step is promotion to a persistent test target with an agreed baseline. See the [checkpoint](PROGRESS.homelab.md) for job evidence and `../gitlab-runner-lab/README.md` on the workstation for repeat-run instructions. A real production host, public DNS and provider-specific networking can be introduced separately.
 
@@ -455,11 +455,13 @@ Use an isolated local release repository and an enrolled lab target playing prod
 | 6. Restore a missing disk | Restore an ordinary scheduled snapshot onto a separately identified empty disk using the independent recovery kit. Check trust, release and file checksum. Append a new synthetic marker, reboot and verify it persists. Record snapshot age at failure, recovery time, original-disk handback and measured peak resource use. |
 | 7. Repeat with a headless workload | Switch fixture definitions and repeat qualification, promotion, read-only smoke and manual rollback. Confirm the headless guest reports the revision started on this boot. Record that the same controller, release policy and command interfaces handled both fixtures. |
 
-For a cold-boot check at B, the planned operator sequence is:
+For a joint cold-boot check, first record both domain UUIDs, boot IDs, root disk and filesystem identities, booted/running/profile paths, the fixture state checksum and the accepted release. On an installed app, `lab-up` verifies the administrative SSH users declared by the booted generation against the enrolled addresses and checks the live SSH policy. Run these commands from a clean, committed checkout inside `nix develop`.
 
 ```sh
 just lab-down
+just lab-status  # Confirm both enrolled domains are inactive at the same time.
 just lab-up
+just lab-status
 just release-status lab
 just smoke lab "$B"
 ```
