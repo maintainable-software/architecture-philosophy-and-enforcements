@@ -451,6 +451,31 @@ class ReleaseController:
                     for item in known)
                 and all(observation[field] in {item["system"] for item in known} for field in PATH_FIELDS))
 
+    def retry_unstarted(self, revision, run_id, workload):
+        with target_lock(self.root, self.target):
+            state = self._load()
+            self._sync_baseline(state)
+            pending = state["pending"]
+            require(state["hold"] and state["hold"]["reason"] == "activation-unknown" and pending
+                    and pending["kind"] == "promote" and pending["phase"] == "activating"
+                    and pending["manifest"]["revision"] == revision,
+                    "Retry requires an unresolved activation for this exact release")
+            result, qualification = self._preflight(state, revision, run_id, workload)
+            require(result is None and qualification[2] == pending["manifest"]["evidence"],
+                    "Retry requires the original current passing qualification")
+            before = pending["before"]
+            observed = self._observe()
+            require(observed == before, "Target differs from its pinned pre-activation observation")
+            run = self._run_directory("retry")
+            require(self.adapter.prove_unstarted(pending["manifest"], run),
+                    "Builder records do not prove that the held switch was never issued")
+            write_json(run / "reconciliation.json", {"prior_hold": state["hold"], "observation": observed,
+                                                       "manifest": pending["manifest"]})
+            state["hold"] = None
+            pending["phase"] = "tagged"
+            self._save(state)
+        return self.promote(revision, run_id, workload)
+
     def rollback_previous(self, reason):
         require(isinstance(reason, str) and reason.strip() and len(reason) <= 1024, "Record the reason for manual rollback")
         with target_lock(self.root, self.target):

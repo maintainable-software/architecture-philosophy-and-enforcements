@@ -317,11 +317,12 @@ class Command:
 
     def journaled(self, action, args):
         operation, observation = operation_context(self.state)
-        if action == "promote":
+        if action in ("promote", "retry-unstarted"):
             revision, run_id = args
             controller, workload = self.inputs(run_id)
             try:
-                result = controller.promote(revision, run_id, workload)
+                release = controller.promote if action == "promote" else controller.retry_unstarted
+                result = release(revision, run_id, workload)
             except ReleaseError as error:
                 # Policy rejections leave the target untouched. The controller
                 # separately journals any attempted, interrupted activation.
@@ -367,7 +368,8 @@ def main(argv):
     arguments = {
         "init": ("target", "repository", "start", "ca"), "install": ("commit",), "receive": ("repository",),
         "pre-receive": (), "post-receive": (), "event": ("event_id",), "merge": ("target", "run_id", "source_ref"),
-        "promote": ("target", "revision", "run_id"), "rollback": ("target", "reason"), "resume": ("target", "run_id"),
+        "promote": ("target", "revision", "run_id"), "retry-unstarted": ("target", "revision", "run_id"),
+        "rollback": ("target", "reason"), "resume": ("target", "run_id"),
         "status": ("target",), "smoke": ("target", "revision"),
     }
     for action, names in arguments.items():
@@ -375,7 +377,7 @@ def main(argv):
         for name in names:
             child.add_argument(name)
     journaled = actions.add_parser("journaled")
-    journaled.add_argument("operation", choices=("promote", "rollback", "resume"))
+    journaled.add_argument("operation", choices=("promote", "retry-unstarted", "rollback", "resume"))
     journaled.add_argument("args", nargs="+")
     args = parser.parse_args(argv)
     require(getattr(args, "target", "lab") == "lab", "Only the enrolled lab target is registered")

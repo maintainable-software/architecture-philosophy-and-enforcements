@@ -81,6 +81,10 @@ release-merge target run_id source_ref:
 promote target revision run_id:
     @python3 -B scripts/homelab-release.py promote "$@"
 
+# Retry a tagged release only after proving the builder never issued its switch.
+release-retry-unstarted target revision run_id:
+    @python3 -B scripts/homelab-release.py retry-unstarted "$@"
+
 # Observe the actual enrolled guest and compare it with the release record.
 release-status target:
     @python3 -B scripts/homelab-release.py status "$@"

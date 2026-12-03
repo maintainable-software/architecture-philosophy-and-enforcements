@@ -150,6 +150,15 @@ def main(action, request):
             "Builder requires immutable trusted release tooling")
     if action == "switch":
         return switch(request)
+    if action == "read-activation-evidence":
+        require(pwd.getpwuid(os.geteuid()).pw_name == "deploy", "Expected builder deploy account")
+        records = []
+        if ACTIVATIONS.exists():
+            for record in ACTIVATIONS.glob("run-*/report.json"):
+                value = read_json(record)
+                if all(value[key] == request[key] for key in ("system", "revision")):
+                    records.append(value)
+        return {"records": records}
     require(pwd.getpwuid(os.geteuid()).pw_name == "operator", "Expected builder operator account")
     if action == "hash":
         return {key: path_hash(request[key]) for key in ("system", "fixture")}
@@ -165,10 +174,13 @@ def main(action, request):
         return prepare(request, home)
     if action == "verify":
         return verify(request["manifest"], home)
-    require(action == "activate" and re.fullmatch(r"run-[0-9A-Za-z]{10}", request["operation"]),
-            "Invalid builder activation operation")
     program = ("import sys; sys.path.insert(0, sys.argv.pop(1)); "
                "from homelab_release_builder import entry; entry()")
+    if action == "activation-evidence":
+        return json.loads(command(SUDO, "-n", "-H", "-u", "deploy", "--", TOOLS + "/python3", "-I", "-B",
+                                  "-c", program, ROOT / "scripts", "read-activation-evidence", json.dumps(request)))
+    require(action == "activate" and re.fullmatch(r"run-[0-9A-Za-z]{10}", request["operation"]),
+            "Invalid builder activation operation")
     return json.loads(command(SUDO, "-n", TOOLS + "/systemd-run", "--quiet", "--pipe", "--wait", "--collect",
                               "--unit=" + UNIT, "--service-type=exec", "--uid=deploy", "--gid=deploy",
                               "--property=RuntimeMaxSec=75min", "--property=TimeoutStopSec=15s",
@@ -179,6 +191,7 @@ def main(action, request):
 
 def entry():
     os.umask(0o077)
+    os.environ["PATH"] = TOOLS + ":/run/wrappers/bin"
     try:
         require(len(sys.argv) == 3 and len(sys.argv[2]) < 32768, "Expected one bounded builder request")
         print(json.dumps(main(sys.argv[1], json.loads(sys.argv[2])), sort_keys=True))

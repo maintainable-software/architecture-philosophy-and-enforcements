@@ -150,6 +150,12 @@ class Lab:
     def verify(self, manifest, run_dir):
         require(self.builder("verify", {"manifest": manifest})["verified"], "Missing builder root verification")
 
+    def prove_unstarted(self, manifest, run_dir):
+        request = {key: manifest[key] for key in ("system", "revision")}
+        evidence = self.builder("activation-evidence", request, run_dir / "builder-attempts")
+        records = evidence["records"]
+        return bool(records) and all(record["status"] == "copy" for record in records)
+
     def activate(self, manifest, run_dir):
         operation, _ = operation_context(self.state)
         before = self.observe()
