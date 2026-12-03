@@ -103,13 +103,14 @@ print(json.dumps(data))
         config = read_json(self.state / "releases/lab/config.json")
         program = """
 import os, pathlib, sys, tempfile
+os.environ['PATH'] = '/run/current-system/sw/bin:/run/wrappers/bin'
 sys.path.insert(0, sys.argv[1] + '/scripts')
 from homelab_os_deploy import copy_closure
 base = pathlib.Path('/var/lib/homelab/deploy')
 directory = tempfile.mkdtemp(prefix=sys.argv[3] + '-m6-copy-', dir=base)
+print(directory, flush=True)
 key = pathlib.Path('/etc/homelab/deployment-key-path').read_text().strip()
 copy_closure(sys.argv[2], pathlib.Path(key), pathlib.Path('/etc/homelab/app-known-hosts'), pathlib.Path(directory))
-print(directory)
 """
         return self.run("builder", [SUDO, "-n", "-H", "-u", "deploy", "--", SW + "python3", "-I", "-B", "-c", program,
                                     config["tooling"], system, self.operation], label="builder-copy", timeout=3700)
