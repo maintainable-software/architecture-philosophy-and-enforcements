@@ -23,7 +23,8 @@ let
         };
 
         networking = {
-          hostName = hostname;
+          hostName = pkgs.lib.removeSuffix ".test" hostname;
+          domain = if source == null then null else "test";
           useDHCP = true;
           enableIPv6 = false;
           hosts = {
