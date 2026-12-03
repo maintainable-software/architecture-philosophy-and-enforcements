@@ -4,7 +4,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Infrastructure comes first.** Prove the release and recovery workflow with test fixtures. Use a mock server, a file in place of a database, or a command with a controlled outcome wherever those provide the needed observation. Exercise real infrastructure operations when their behavior is the subject of the test. The [full local acceptance run](#full-local-acceptance-run) defines when the infrastructure stands.
 
-Milestones M1–M6 have each passed. Corrected local fixture main has been promoted after rollback. The [current checkpoint](PROGRESS.homelab.md) records the remaining joint cold-start verification. Preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. The local lab plays the production role in rehearsals.
+**Local infrastructure acceptance passed on 2026-12-03.** Milestones M1–M6 and all seven acceptance cases have recorded passing evidence. After the corrected local fixture release was promoted, the builder and app cold-booted from their enrolled disks. Read-only checks verified their generations, persistent state and the serving release. The [current checkpoint](PROGRESS.homelab.md) identifies the tested revisions and evidence index. Preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. The local lab plays the production role in rehearsals.
 
 On 2026-12-03 the company GitLab project runner passed checkout and then requested [disposable qualification](#disposable-qualification) for an exact pipeline commit. The workstation controller verified the SHA over HTTPS, confirmed guest and disk removal, and returned success to GitLab. The next GitLab integration step is promotion to a persistent test target with an agreed baseline. See the [checkpoint](PROGRESS.homelab.md) for job evidence and `../gitlab-runner-lab/README.md` on the workstation for repeat-run instructions. A real production host, public DNS and provider-specific networking can be introduced separately.
 
@@ -455,7 +455,7 @@ Use an isolated local release repository and an enrolled lab target playing prod
 | 6. Restore a missing disk | Restore an ordinary scheduled snapshot onto a separately identified empty disk using the independent recovery kit. Check trust, release and file checksum. Append a new synthetic marker, reboot and verify it persists. Record snapshot age at failure, recovery time, original-disk handback and measured peak resource use. |
 | 7. Repeat with a headless workload | Switch fixture definitions and repeat qualification, promotion, read-only smoke and manual rollback. Confirm the headless guest reports the revision started on this boot. Record that the same controller, release policy and command interfaces handled both fixtures. |
 
-For a joint cold-boot check, first record both domain UUIDs, boot IDs, root disk and filesystem identities, booted/running/profile paths, the fixture state checksum and the accepted release. On an installed app, `lab-up` verifies the administrative SSH users declared by the booted generation against the enrolled addresses and checks the live SSH policy. Run these commands from a clean, committed checkout inside `nix develop`.
+Set `B` to the full accepted revision for this run. For a joint cold-boot check, first record both domain UUIDs, boot IDs, root disk and filesystem identities, booted/running/profile paths, the fixture state checksum and the accepted release. On an installed app, `lab-up` verifies the administrative SSH users against the installed generation’s SSH configuration. For source-scoped access, it also verifies the enrolled workstation and builder addresses and disabled forwarding. Run these commands from a clean, committed checkout inside `nix develop`.
 
 ```sh
 just lab-down
@@ -466,7 +466,7 @@ just release-status lab
 just smoke lab "$B"
 ```
 
-Record each observation and the tested revision in the checkpoint. Report discrepancies before attempting repair. Store sensitive material and raw logs in private operator state. The runbook should identify which failures used test doubles and which claims have live Git, guest, disk, network or backup evidence.
+After startup, compare both guests with the pre-shutdown observations. Each must have a new boot ID and retain its enrolled disks, filesystem identities, expected generation and state checksums. Record each observation and the tested revision in the checkpoint. Report discrepancies before attempting repair. Store sensitive material and raw logs in private operator state. The runbook should identify which failures used test doubles and which claims have live Git, guest, disk, network or backup evidence.
 
 **Infrastructure acceptance gate.** Call the infrastructure ready when M3–M6 and every local acceptance case above have recorded passing evidence alongside the existing M1–M2 checkpoint. Stop at this boundary. Until then, implementation and acceptance focus on the infrastructure and its test doubles.
 
