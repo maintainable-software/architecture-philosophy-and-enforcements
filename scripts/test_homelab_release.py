@@ -292,6 +292,7 @@ class ReleasePolicyTests(unittest.TestCase):
                 self.assertEqual(main(["promote", "lab", self.baseline, "held"]), 1)
                 self.assertEqual(main(["status", "lab"]), 0)
                 self.assertEqual(main(["journaled", "promote", self.baseline, "held"]), 0)
+
     def test_scoped_fix_to_flake_lock_promotes_exact_tested_tip_with_tag_before_activation(self):
         candidate = self.commit("fix(nix): update pinned nixpkgs", {"flake.lock": flake_lock("b")})
         self.assertEqual(self.git(self.checkout, "diff", "--name-only", self.baseline, candidate), "flake.lock")
