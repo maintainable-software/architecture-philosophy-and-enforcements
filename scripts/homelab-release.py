@@ -182,10 +182,10 @@ class Command:
 
     def receive(self, repository):
         require(Path(repository).resolve(strict=True) == self.repository, "Receive request targets a different repository")
-        with target_lock(self.state, "lab"):
+        with target_lock(self.state, "lab") as lock:
             return subprocess.run(["git", "receive-pack", str(self.repository)], env={
                 **environment(self.config), "HOMELAB_TRUSTED_RECEIVE": str(self.repository)
-            }).returncode
+            }, pass_fds=(lock,)).returncode
 
     def updates(self):
         require(os.environ.get("HOMELAB_TRUSTED_RECEIVE") == str(self.repository),
@@ -235,11 +235,12 @@ class Command:
 
     def merge(self, run_id, source_ref):
         require(RUN_ID.fullmatch(run_id) and source_ref.startswith(REVIEW), "Use a trusted review ref and run ID")
-        with target_lock(self.state, "lab"):
+        with target_lock(self.state, "lab") as lock:
             previous = self.git.tip()
             candidate = read_report(self.state / "qualifications" / run_id)["inputs"]["candidate"]
             self.git.eligible(self.config["start"], self.config["start"], candidate)
-            result = self.run_qualification("merge", "lab", run_id, source_ref, MAIN, capture_output=True, text=True)
+            result = self.run_qualification("merge", "lab", run_id, source_ref, MAIN,
+                                            capture_output=True, text=True, pass_fds=(lock,))
             revision = self.git.tip()
             require(result.stdout.strip() == revision and revision != previous, "Merge gate did not update main")
             return {"revision": revision, "event": self.queue(previous, revision, MAIN)}
