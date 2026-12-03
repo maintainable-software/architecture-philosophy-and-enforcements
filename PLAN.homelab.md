@@ -81,7 +81,7 @@ Reuse the M1–M2 evidence for unchanged mechanisms. Use fast fixture-driven tes
 
 ## Release policy
 
-Drive the following events locally from a fixture Git repository. Keep the implementation checkout on `nixos-project-setup`. The fixture has its own `main`, review refs and release tags. A future CI caller can use the same commands and results.
+The local acceptance run exercised the following policy in a fixture Git repository with its own `main`, review refs and release tags. The implementation checkout stays on `nixos-project-setup`.
 
 | Event | Decision |
 |---|---|
@@ -156,7 +156,7 @@ Validate the messages that enter main history, including the final subject when 
 
 ## Operator commands
 
-Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The OS build and deployment recipes dispatch to the builder. Scripts accept explicit inputs, run noninteractively and report meaningful exit status. GitLab can later call the same dispatcher.
+Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The OS build and deployment recipes dispatch to the builder. Scripts accept explicit inputs, run noninteractively and report meaningful exit status. The GitLab project runner already requests [disposable HTTP qualification](#disposable-qualification) through the workstation controller. Persistent promotion from GitLab still requires a selected test target and an agreed baseline in the GitLab snapshot history.
 
 The current OS-only builder entrypoints are `just builder-release lab REV` and
 `just test-infra REV`. Both use the enrolled operator credential and existing
@@ -174,7 +174,9 @@ current-run default `-L` logs, under `runs/RUN_ID` on the builder and the workst
 operation record. Preparation records the exact derivation JSON and retains its
 input outputs through GC roots; it rechecks available memory and disk before the
 test.
-`FROM` upgrade tests and fixture release qualification are future work at the M2 checkpoint.
+The M2 `test-infra REV` command checks one revision per run. The
+[disposable qualification](#disposable-qualification) workflow rehearses
+fixture upgrades from an accepted baseline.
 These entrypoints do not provision or deploy the application guest.
 
 The [workstation operation journal](scripts/homelab-operation.sh) is available before the recipes. Run `bash scripts/homelab-operation.sh status` to read the latest record. The journal lives in `nixos-homelab/operations/` under the operator's state directory. Each run keeps its own `RUN_ID/record.json`. All checkouts on this workstation use the same journal when run under the same operator account and state directory. An `unrecorded` result describes this directory alone. Check existing domains, disks and services before acting on a lab with missing records.
@@ -393,11 +395,16 @@ OS activation and persistence. Fixture qualification and recovery start at M3.
 
 ### Stateful fixture recovery
 
-Run the M6 commands from the enrolled workstation inside `nix develop`. Use a
-committed revision containing the `lab-recovery` configuration. It runs the
-headless state fixture, with its append-only records and declared format in
-`/var/lib/homelab/state-fixture`. The SSH and age identities come from enrollment.
-The M5 release controller retains its hold during the manual fixture run.
+The M6 acceptance drill used the enrolled workstation inside `nix develop`
+and a committed `lab-recovery` configuration. Its headless fixture kept
+append-only records and their format in `/var/lib/homelab/state-fixture`.
+The SSH and age identities came from enrollment. The M5 release controller
+held promotion during the drill.
+
+The first command block records the initial format-1 setup. At handback, the app
+disk retained the format-2 records under the writer fence. The release
+controller now owns the app. The [current checkpoint](PROGRESS.homelab.md)
+identifies the handback run, verified snapshot and archived M6 release record.
 
 ```sh
 just m6-builder lab "$REVISION"
@@ -434,12 +441,13 @@ journal against the actual disk and guest before using
 `just recovery-retry lab REV SNAPSHOT` with the original inputs. The preparation
 step never formats the enrolled disk.
 
-`just rollback-previous lab` checks the current state format against the
-recorded previous M6 generation. A transition to format 2 fences appenders,
-verifies a pre-change snapshot, and keeps the fence through migration and
-read-only smoke. After a controlled hook failure, retry the same exact release
-with `just m6-release lab REV`. A rollback that cannot read the current format
-fails while the current acknowledged records remain on the enrolled disk.
+During the M6 drill, `just rollback-previous lab` checked the state format
+against the recorded previous M6 generation. The transition to format 2
+fenced appenders, verified a pre-change snapshot and kept the fence through
+migration and read-only smoke. After a controlled hook failure, the operator
+retried the same exact release with `just m6-release lab REV`. An attempted
+rollback to format 1 was refused and the enrolled disk retained the
+acknowledged records.
 
 ## Full local acceptance run
 

@@ -77,8 +77,9 @@ navigation or runtime orchestration. The registry calls this module role
 
 The persistent virtual machine that receives an operating system from the
 [builder](#builder). Its hostname is `app.lab.test`. It boots from its own
-disk and keeps its identity and data across OS updates. The first two homelab
-milestones delivered the server OS. Hosting the reference application is planned.
+disk and keeps its identity and data across OS updates. The [homelab](#homelab)
+uses this server to test releases with HTTP and headless fixtures. Whether to
+build a reference application is a separate decision.
 
 ### Application Shell
 
@@ -240,8 +241,9 @@ The named destination of a homelab installation or update. In
 ### Lab-Owned Disk
 
 A virtual disk the workstation records in its inventory with an identity and
-an assigned purpose. The builder, app server, and future backup service have
-separate disks. Ordinary lab shutdown preserves them. For first installation,
+an assigned purpose. The [builder](#builder) and [application server](#application-server)
+each have a system disk. The builder stores the encrypted Restic backup repository
+on a separate disk. Ordinary lab shutdown preserves all three. For first installation,
 the workstation attaches the disk it verified, and the installer checks that
 the intended disk is blank before formatting it.
 
@@ -294,7 +296,9 @@ A separately held copy of the private material needed to recover an existing
 [enrollment](#enrollment). If the working copies are lost, the operator can
 restore matching identities and credentials with
 `just enroll lab --recover --recovery-kit /absolute/path/to/kit`.
-Restoring application data from a backup is a separate, planned workflow.
+For data recovery, the workstation also holds a backup recovery kit with access
+to the encrypted Restic repository. The [homelab](#homelab) used it to restore
+fixture records from a scheduled snapshot onto a blank disk and verify their checksum.
 
 ### Release Revision
 
