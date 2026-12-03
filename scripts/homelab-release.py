@@ -122,7 +122,13 @@ def launcher(config, *args):
 
 
 def run_registered(config, *args):
-    return subprocess.run(launcher(config, *args), cwd=config["tooling"], env=environment(config)).returncode
+    env = environment(config)
+    inherited = ()
+    if args[0] == "journaled":
+        operation, observation = operation_context(state_directory())
+        env.update(HOMELAB_OPERATION_ID=operation, HOMELAB_OBSERVATION_FILE=str(observation))
+        inherited = (9,)
+    return subprocess.run(launcher(config, *args), cwd=config["tooling"], env=env, pass_fds=inherited).returncode
 
 
 class Command:
@@ -310,9 +316,11 @@ class Command:
         return self.controller(recovery="boot-recovery" in report["required_checks"]), workload
 
     def journal(self, action, summary, *args):
-        result = subprocess.run(["bash", str(ROOT / JOURNAL), "run", "release-" + action, summary,
-                                 *launcher(self.config, "journaled", action, *args)], cwd=ROOT,
-                                env=environment(self.config), text=True, stdout=subprocess.PIPE)
+        config = read_json(self.directory / "config.json")
+        source = Path(config["tooling"])
+        result = subprocess.run(["bash", str(source / JOURNAL), "run", "release-" + action, summary,
+                                 *launcher(config, "journaled", action, *args)], cwd=source,
+                                env=environment(config), text=True, stdout=subprocess.PIPE)
         require(result.returncode == 0, "Release operation requires journal reconciliation")
         return json.loads(result.stdout)
 
@@ -417,7 +425,7 @@ def main(argv):
         values = tuple(getattr(args, name) for name in arguments[args.action] if name != "target")
         result = ctl.journal(args.action, f"M5 {args.action} lab {' '.join(values)}", *values)
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
+    return int(args.action in ("promote", "retry-unstarted") and result["status"] == "rejected")
 
 
 if __name__ == "__main__":
