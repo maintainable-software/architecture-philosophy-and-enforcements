@@ -78,7 +78,7 @@ class Lab:
 
     def builder(self, action, request, evidence=None, *, timeout=60):
         script = shlex.join([TOOLS + "/python3", "-I", "-B", "-c", REMOTE,
-                             self.source / "scripts", action, json.dumps(request, sort_keys=True)])
+                             str(self.source / "scripts"), action, json.dumps(request, sort_keys=True)])
         result = ssh_result(self.peer["options"], self.peer["hostname"], script,
                             user="operator", timeout=timeout)
         if evidence is not None:

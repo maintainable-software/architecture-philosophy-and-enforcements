@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 
 from homelab_disk_state import private, read_bytes, read_json, sync_directory, write_json
@@ -21,6 +22,7 @@ ARTIFACT_FIELDS = ("target", "revision", "workload", "fixture", "fixture_nar_has
 LOCK_FIELDS = ("candidate_flake_lock_sha256", "baseline_flake_lock_sha256", "npm_lock_sha256",
                "candidate_nixpkgs", "baseline_nixpkgs", "runner_nixpkgs")
 PATH_FIELDS = ("system", "profile", "booted")
+EVIDENCE_ERRORS = (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 
 
 def _match(pattern, value):
@@ -243,6 +245,14 @@ class ReleaseController:
             return self._result("ready", state)
 
     def _qualification(self, state, revision, run_id, workload):
+        try:
+            return self._validated_qualification(state, revision, run_id, workload)
+        except ReleaseError:
+            raise
+        except EVIDENCE_ERRORS as error:
+            raise ReleaseError(f"Cannot validate required qualification evidence: {error}") from error
+
+    def _validated_qualification(self, state, revision, run_id, workload):
         require(_match(RUN_ID, run_id) and _match(TARGET, workload), "Invalid qualification run ID or workload")
         directory = self.qualifications / run_id
         expected = self.expected_inputs(revision, workload)
@@ -384,7 +394,10 @@ class ReleaseController:
         report, locks, evidence = qualification
         build = report["checks"]["build"]["evidence"]
         reuse = pending and pending["kind"] == "promote" and pending["manifest"]["evidence"] == evidence
-        prepared = pending["manifest"] if reuse else self.adapter.prepare(report, run)
+        try:
+            prepared = pending["manifest"] if reuse else self.adapter.prepare(report, run)
+        except EVIDENCE_ERRORS as error:
+            raise ReleaseError(f"Cannot prepare the qualified release artifacts: {error}") from error
         manifest = _artifacts(prepared, self.target, revision, workload)
         require(manifest["fixture"] == build["fixture"] and manifest["fixture_nar_hash"] == build["fixture_nar_hash"],
                 "Production preparation differs from the immutable qualified fixture")
@@ -406,7 +419,10 @@ class ReleaseController:
             if latest and latest["manifest"]["revision"] == revision:
                 require(all(manifest[field] == latest["manifest"][field] for field in ARTIFACT_FIELDS),
                         "Prepared artifacts conflict with the already recorded candidate")
-            self._verify_retained(state, run, (manifest,))
+            try:
+                self._verify_retained(state, run, (manifest,))
+            except EVIDENCE_ERRORS as error:
+                raise ReleaseError(f"Cannot verify the exact retained release artifacts: {error}") from error
             try:
                 observation = self._observe()
             except Exception as error:

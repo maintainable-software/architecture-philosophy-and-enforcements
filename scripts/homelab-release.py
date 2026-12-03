@@ -18,7 +18,7 @@ from homelab_disk_state import canonical, operation_context, outside_checkout, p
 from homelab_qualification_report import read_report
 from homelab_qualification_resources import RUN_ID, locked
 from homelab_release import ReleaseController, target_lock
-from homelab_release_git import MAIN, ReleaseError, ReleaseGit
+from homelab_release_git import HEADER, MAIN, ReleaseError, ReleaseGit
 from homelab_release_lab import Lab, sha256
 
 
@@ -198,6 +198,11 @@ class Command:
                 # Git's receive quarantine contains the newly pushed commits.
                 command(["git", "--no-replace-objects", "-C", self.repository, "merge-base", "--is-ancestor", old, new],
                         stdout=subprocess.DEVNULL)
+                messages = command(["git", "--no-replace-objects", "-C", self.repository, "log", "-z",
+                                    "--format=%B", f"{old}..{new}"], capture_output=True, text=True).stdout
+                require(all(HEADER.fullmatch(message.partition("\n")[0])
+                            for message in messages.removesuffix("\0").split("\0")),
+                        "Each commit entering main requires a semantic header")
             elif ref.startswith(REVIEW):
                 require(ref != REVIEW, "Use a named review ref")
             else:
@@ -226,6 +231,8 @@ class Command:
         require(RUN_ID.fullmatch(run_id) and source_ref.startswith(REVIEW), "Use a trusted review ref and run ID")
         with target_lock(self.state, "lab"):
             previous = self.git.tip()
+            candidate = read_report(self.state / "qualifications" / run_id)["inputs"]["candidate"]
+            self.git.eligible(self.config["start"], self.config["start"], candidate)
             result = self.run_qualification("merge", "lab", run_id, source_ref, MAIN, capture_output=True, text=True)
             revision = self.git.tip()
             require(result.stdout.strip() == revision and revision != previous, "Merge gate did not update main")
@@ -400,7 +407,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         sys.exit(main(sys.argv[1:]))
-    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"release: {error}", file=sys.stderr)
         if isinstance(error, subprocess.CalledProcessError) and error.stderr:
             print(str(error.stderr)[:2048], file=sys.stderr)
