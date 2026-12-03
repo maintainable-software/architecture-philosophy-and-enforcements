@@ -6,7 +6,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 Milestones M1–M6 have each passed. For full-plan acceptance, the [current checkpoint](PROGRESS.homelab.md) calls for redeploying corrected main after rollback and then verifying both guests after a joint cold start. Preserve the enrolled guests and disks. Begin a future implementation session by checking the branch, working tree, operation record and actual lab state. The local lab plays the production role in rehearsals.
 
-The company GitLab smoke test passed on 2026-12-03. The project runner on the workstation VM checked out the exact commit requested by the pipeline. See the [checkpoint](PROGRESS.homelab.md) for the job evidence and `../gitlab-runner-lab/README.md` on the workstation for repeat-run instructions. The next GitLab integration step is to pass a pipeline's commit SHA to the trusted release controller and verify over HTTPS that the deployed HTTP fixture serves the same SHA. A real production host, public DNS and provider-specific networking can be introduced separately.
+On 2026-12-03 the company GitLab project runner passed checkout and then requested [disposable qualification](#disposable-qualification) for an exact pipeline commit. The workstation controller verified the SHA over HTTPS, confirmed guest and disk removal, and returned success to GitLab. The next GitLab integration step is promotion to a persistent test target with an agreed baseline. See the [checkpoint](PROGRESS.homelab.md) for job evidence and `../gitlab-runner-lab/README.md` on the workstation for repeat-run instructions. A real production host, public DNS and provider-specific networking can be introduced separately.
 
 [Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run)
 
@@ -216,6 +216,18 @@ user-mode networking. The guest receives
 test-only SSH, TLS and state. Short SSH reverse forwards provide access to
 specific public package caches during the relevant commands. Scanners and
 the evidence writer run on the workstation.
+
+For a GitLab run, start the project runner from `../gitlab-runner-lab/` with
+`nix run .#runner-vm -- --qualify`. Start a web pipeline on `main` with
+`HOMELAB_QUALIFY=1` and play `qualify-http` after `runner-smoke` passes.
+The [workstation entry point](scripts/homelab-gitlab-qualify.py) fetches
+`main` from the configured private project and requires its tip to match the
+requested SHA before and after qualification. Each GitLab job has a fresh
+install test with a null baseline. Its private report and HTTPS response are
+under `${XDG_STATE_HOME:-$HOME/.local/state}/gitlab-runner-lab/qualification-controller/nixos-homelab/qualifications/gitlab-JOB_ID/`.
+Success requires the HTTPS response body to equal the SHA plus a newline and the teardown
+record to confirm removal of both the guest and its disk. After the run, use
+`nix run .#runner-vm -- --stop` from the runner flake directory.
 
 For a local review, use full ref names with
 `just qualification-integrate SOURCE_REF BASE_REF`. Pass the returned
