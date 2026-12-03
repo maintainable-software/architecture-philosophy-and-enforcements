@@ -533,7 +533,8 @@ def main():
     if args.action == "merge":
         registration = root.parent / "releases/lab/config.json"
         if args.base_ref == "refs/heads/main" and registration.exists():
-            require(read_json(registration)["repository"]["path"] != str(repository),
+            common = git(repository, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()
+            require(Path(common).resolve(strict=True) != Path(read_json(registration)["repository"]["path"]),
                     "Use release-merge for the registered fixture repository's main")
         print(merge_current_review(root, repository, args.target, args.run_id, args.source_ref, args.base_ref,
                                    boot_recovery=args.boot_recovery))

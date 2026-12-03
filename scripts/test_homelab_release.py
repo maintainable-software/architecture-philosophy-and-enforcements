@@ -242,11 +242,15 @@ class ReleasePolicyTests(unittest.TestCase):
         write_json(release_dir / "config.json", config)
         (release_dir / "events").mkdir(mode=0o700)
 
-        with patch.dict(QUALIFICATION["main"].__globals__, {"root_directory": lambda: self.qualifications}):
-            with patch.dict(os.environ, {"HOMELAB_QUALIFICATION_REPOSITORY": str(self.origin)}):
-                with patch.object(sys, "argv", ["qualification", "merge", "lab", "merge", source_ref, base_ref]):
-                    with self.assertRaisesRegex(RuntimeError, "Use release-merge"):
-                        QUALIFICATION["main"]()
+        for repository in (self.origin, self.origin / "objects"):
+            with (
+                self.subTest(repository=repository),
+                patch.dict(QUALIFICATION["main"].__globals__, {"root_directory": lambda: self.qualifications}),
+                patch.dict(os.environ, {"HOMELAB_QUALIFICATION_REPOSITORY": str(repository)}),
+                patch.object(sys, "argv", ["qualification", "merge", "lab", "merge", source_ref, base_ref]),
+                self.assertRaisesRegex(RuntimeError, "Use release-merge"),
+            ):
+                QUALIFICATION["main"]()
         self.assertEqual(self.main(), self.baseline)
 
         coordinator = RELEASE_CLI["Command"](self.state, config)
