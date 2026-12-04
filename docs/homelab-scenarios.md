@@ -67,6 +67,8 @@ Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `repor
 
 Independent reads before and after the request matched on the boot ID, system profile, running packages, PIDs and systemd invocation IDs for both services. SQLite passed its integrity check and reported jobs 1 and 2 complete. Read-only HTTP smoke returned `(2,2)`. The release history and pre-migration snapshot checksums also matched. The private evidence index is `reports/counter-rollback-oezWKNIX/verification.json`, with the controller decision in `operations/run-XostPUBOyY/counter-rollback.json`. To repeat the refusal on this disk, read the two completed jobs first and use them as the baseline.
 
+**Could the exact v1 release serve again?** Yes, with a schema-1 database. The [verified pre-migration snapshot](#1-promote-a-qualified-stateful-release--proven) contains only job 1. Restoring it on a separate disk would recover v1’s historical `(1,1)`. Keeping job 2 requires recovering the later write as well. A reverse migration of a consistent v2 copy could preserve both completed job IDs at `(2,2)`. The live rehearsal verified refusal and continued v2 service. Both routes back to v1 await an end-to-end rehearsal. [Recovery options and verification criteria](../PLAN.homelab.md#returning-the-original-counter-to-v1)
+
 ### 4. Recover SQLite after disk loss — Pending
 
 - **What it proves.** An ordinary scheduled backup can recover a consistent database, including accepted work that the worker had yet to finish, on a different disk.

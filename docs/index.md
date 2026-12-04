@@ -27,7 +27,7 @@ Start here to discover global documentation.
 ## Homelab
 
 - [Homelab Infrastructure Scenario Catalog](homelab-scenarios.md) — Preparation, pass conditions, and evidence for homelab infrastructure tests and persistent counter rehearsals.
-  **Read when:** Checking which homelab capabilities have been proven, preparing a repeat, or planning a persistent counter rehearsal.
+  **Read when:** Checking which homelab capabilities have been proven, preparing a repeat, planning a persistent counter rehearsal, or assessing v1 recovery after a refused rollback.
   **Tags:** homelab, infrastructure, acceptance, recovery
 
 ## Areas

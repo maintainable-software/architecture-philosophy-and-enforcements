@@ -45,8 +45,10 @@ maintain a parallel generic boundary graph.
 The `nixos-project-setup` branch also contains a NixOS delivery lab. Start with
 the [implementation checkpoint](PROGRESS.homelab.md) for each target’s accepted
 release and the next rehearsal. The two persistent counter VMs have separate
-histories. Use `counter` for the original migration and rollback rehearsal, and
-`counter-partial` for recovery from an interrupted upgrade.
+histories. The original `counter` verified migration to v2 and refusal of an
+incompatible rollback. Its runbook explains [how v1 could serve again and which
+jobs each recovery option would preserve](PLAN.homelab.md#returning-the-original-counter-to-v1).
+The `counter-partial` VM rehearsed recovery from an interrupted upgrade.
 The [operator runbook](PLAN.homelab.md#operator-commands) lists the commands.
 The [scenario catalog](docs/homelab-scenarios.md) records the pass conditions
 and evidence.
