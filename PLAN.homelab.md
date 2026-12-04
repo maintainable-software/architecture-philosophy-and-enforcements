@@ -8,7 +8,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Persistent GitLab deployment passed on 2026-12-03.** The workstation installed the GitLab HTTP fixture on its own test VM at `bd2e8fd0`. [GitLab job #516838](https://gitlab.interactive-pioneers.com/jgsalomon/test-project/-/jobs/516838) rehearsed the upgrade to `9917d03c` and confirmed disposable cleanup. The operator then promoted that exact commit to the same persistent disk. Independent pinned HTTPS returned 200 and the full new SHA. The [checkpoint](PROGRESS.homelab.md) records the release evidence. Use the [deployment runbook](#persistent-gitlab-http-deployment) for a subsequent release.
 
-**All four persistent counter rehearsals passed on 2026-12-04.** The three enrolled targets demonstrated v2 migration, recovery from partial activation, refusal of an incompatible rollback and SQLite recovery after disk loss. A follow-up to the refused rollback booted the retained v1 release on a separate disk with both completed jobs. The original `counter` remained authoritative on v2, and the operator parked the verified v1 copy. [Scenario results](docs/homelab-scenarios.md#persistent-counter-rehearsals) · [V1 recovery runbook](#returning-the-original-counter-to-v1)
+**All four persistent counter rehearsals passed on 2026-12-04.** The three enrolled targets demonstrated v2 migration, recovery from partial activation, refusal of an incompatible rollback and SQLite recovery after disk loss. An isolated v1 copy served both jobs from the original v2 counter and was parked. A subsequent live handover preserved a third job acknowledged on v2, then accepted and completed a fourth job on the new authoritative v1 disk. [Scenario results](docs/homelab-scenarios.md#persistent-counter-rehearsals) · [V1 recovery and handover](#returning-the-original-counter-to-v1)
 
 [Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Persistent counter rehearsals](#persistent-counter-rehearsals) · [Counter app](#counter-app)
 
@@ -46,7 +46,7 @@ virsh --readonly -c qemu:///system pool-list --all
 | **Builder VM** (`builder.lab.test`) | Has its own Linux filesystem, Git checkout and Nix store. Builds and retains releases, runs disposable tests and drives deployments over verified SSH. A restricted SFTP account serves an encrypted Restic repository on a separate persistent volume for recovery drills. |
 | **Application VM** (`app.lab.test`, target `lab`) | The existing hostname and target name identify the persistent deployment guest. It has its own bootloader, kernel, Nix store, identity and disk. Its selected workload configuration determines which services and ports exist. Give it no mounted checkout, host Nix store, shared folder or hypervisor control socket. |
 | **GitLab test target** (`gitlab-http.test`) | The workstation controller deploys the private GitLab HTTP fixture here. The VM retains its disk across releases. The runner requests disposable qualification and the operator controls promotion. See [Persistent GitLab HTTP deployment](#persistent-gitlab-http-deployment). |
-| **Counter targets** | The workstation selects `counter` for the retained migration and rollback disk, `counter-partial` for the interrupted upgrade, and `counter-recovery` for SQLite disk replacement. Each has a separate `nixos-homelab-TARGET` domain in `qemu:///session`, disk, pinned SSH identity, private repository and release history. Each runs the counter on guest loopback port 8080 with a separate worker and SQLite database. |
+| **Counter targets** | The workstation selects `counter` for migration, rollback refusal and the authoritative v1 handover, `counter-partial` for the interrupted upgrade, and `counter-recovery` for SQLite disk replacement. Each has a separate `nixos-homelab-TARGET` domain in `qemu:///session`, disk, pinned SSH identity, private repository and release history. Each runs the counter on guest loopback port 8080 with a separate worker and SQLite database. |
 | **V1 recovery rehearsal VM** | The workstation boots the original counter's retained v1 release on a fresh qcow2 overlay in a transient libvirt domain. The rehearsal ID identifies the allocation under the original counter's private state. Parking releases the VM's memory and preserves its disk and installer backing image. |
 | **Disposable guests** | The builder starts small NixOS VMs for system tests. Workstation qualification uses temporary domains in the operator’s libvirt session and disks. Counter v2 qualification uses a fresh-install guest and a second guest for the upgrade. A separately identified blank disk exercises the enrolled lab’s remote installation and recovery. |
 
@@ -202,8 +202,8 @@ The table describes the enrolled lab. The [counter runbook](#promote-a-persisten
 | `just release-status TARGET` · `just smoke TARGET EXPECTED_REV` | Read-only observations of recorded, serving and booted revisions and workload-specific readiness. Mismatch exits nonzero. Neither action can activate, restart or repair a target. |
 | `just backup lab` · `just restore lab REV SNAPSHOT` · `just test-recovery lab REV SNAPSHOT` | Back up the enrolled file fixture to Restic. Restore its snapshot to a prepared blank disk. The full M6 drill also verifies handback. |
 | `just counter-backup-timer enable` · `just backup-snapshots counter-recovery` · `just restore counter-recovery REV SNAPSHOT [--hold]` | Schedule and list verified SQLite backups on the workstation. Counter restore allocates its own blank disk and keeps the accepted replacement serving. [Disk-loss runbook](#recover-the-counter-from-a-scheduled-sqlite-backup) |
-| `just rollback-previous TARGET [REASON]` | Check the retained release against the serving state under the target lock. A compatible lab rollback activates the retained generation and verifies smoke. On the original counter, a v2-to-v1 request records the verified refusal and leaves v2 serving with a ready release record. |
-| `just counter-v1-rehearse ID [--park]` | Recover both original counter jobs on a separate v1 disk. Inspect the running copy, then use `--park` with the same ID to shut it down and retain the disk. [V1 rehearsal and interruption recovery](#returning-the-original-counter-to-v1) |
+| `just rollback-previous TARGET [REASON]` | Check the retained release against the serving state under the target lock. A compatible lab rollback activates the retained generation and verifies smoke. Scenario 3 verified refusal when the original counter served schema 2 and its retained v1 required schema 1. |
+| `just counter-v1-rehearse ID [--park]` | Starting from the two-job v2 baseline, recover both jobs on a separate v1 disk. Inspect the running copy, then use `--park` with the same ID to shut it down and retain the disk. [Required starting state and current enrollment](#returning-the-original-counter-to-v1) |
 
 ### Disposable qualification
 
@@ -611,7 +611,7 @@ for enrolled in counter counter-partial counter-recovery; do
 done
 ```
 
-At the last verified handoff, all three targets were `ready` at (2, 2). The original `counter` retained its v2 disk after refusing rollback to v1. The independent `counter-partial` disk retained scenario 2’s reconciled v2. The replacement `counter-recovery` disk serves its accepted v1 after scenario 4. A `worker-held` target exposes fresh web, worker and SQLite observations under `.partial` in release status. [Verified handoff](PROGRESS.homelab.md)
+At handoff, `counter` served retained v1 on replacement disk `counter-ffc226e72ab2` with four accepted and completed jobs. The independent `counter-partial` (v2) and `counter-recovery` (v1) targets each retained two completed jobs. A `worker-held` target exposes fresh web, worker and SQLite observations under `.partial` in release status. [Verified handoff](PROGRESS.homelab.md)
 
 For a separate smoke check on a settled target, select its name and use the accepted full SHA. Its private `main` may already point to another candidate.
 
@@ -673,10 +673,10 @@ just promote "$target" "$v1" "$v1_run"
 just smoke "$target" "$v1"
 ```
 
-**Upgrade an accepted v1 target.** Set `target` to its enrolled name and `counter_state` to `$lab_state/$target`. Start with the one completed job recorded at v1 acceptance and a clean release status. In the example above, `rehearsal-work` retains v2 as its tip. Advance only the private repository from the accepted v1 SHA to its v2 child. Keep the workstation checkout on `nixos-project-setup`.
+**Upgrade a single-job v1 fixture.** Set `target` to the fresh rehearsal's enrolled name and `counter_state` to `$lab_state/$target`. The current promotion procedure expects exactly one completed job. The authoritative four-job counter requires an upgrade rehearsal covering its populated database before any future promotion. In the example above, `rehearsal-work` retains v2 as its tip. Advance only the private repository from the accepted v1 SHA to its v2 child. Keep the workstation checkout on `nixos-project-setup`.
 
 ```sh
-just release-status "$target" | jq -e '.status == "ready" and .accepted.artifact.schema == 1'
+just release-status "$target" | jq -e '.status == "ready" and .accepted.artifact.schema == 1 and .serving.observed.database.jobs == [[1,1]]' || exit 1
 v1=$(jq -er '.accepted.artifact | select(.schema == 1) | .revision' "$counter_state/releases/$target/state.json")
 v2=$(git -C "$counter_state/rehearsal-work" rev-parse HEAD)
 bash scripts/homelab-operation.sh run "$target-repository" "Advance $target main from $v1 to $v2" \
@@ -791,16 +791,17 @@ After an interruption, inspect the [operation journal](#operator-commands) and `
 
 #### Returning the original counter to v1
 
-The retained v1 release (`5bacbe53`) requires schema 1. Selecting its NixOS generation leaves SQLite at schema 2, and the [writer fence](docs/DICTIONARY.md#writer-fence) on the original disk prevents both v1 services from starting. The counter rollback command ends at refusal. [Scenario 3 evidence](docs/homelab-scenarios.md#3-refuse-an-incompatible-rollback--proven)
+The retained v1 release (`5bacbe53`) requires schema 1. During scenario 3, the original disk held SQLite schema 2. Selecting an older NixOS generation alone cannot convert that database. The counter controller observed the incompatible formats and refused the switch. [Scenario 3 evidence](docs/homelab-scenarios.md#3-refuse-an-incompatible-rollback--proven)
 
-**Separate-disk recovery passed on 2026-12-04.** V1 served both completed jobs at (2,2), and the original v2 disk remained authoritative. The rehearsal disk is parked. [Observed releases, disks and evidence](docs/homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
+**Separate-disk recovery passed on 2026-12-04.** V1 served both completed jobs at (2,2) while the original v2 disk remained authoritative. That two-job rehearsal disk is parked. The later [live handover](#authoritative-v1-handover) made a separate replacement disk authoritative. [Observed releases, disks and evidence](docs/homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
 
 | Desired result | Procedure and status |
 |---|---|
 | **Run v1 with the data it last served** | **Untested end to end.** Install retained v1 on a separate disk with both services fenced and restore `operations/run-zp8R129vQO/pre-migration.sqlite3`. Expect job 1 complete at **(1,1)**. Job 2 was acknowledged after that snapshot. |
-| **Run v1 and keep both acknowledged jobs** | Use the rehearsal below to restore both IDs and their completion flags on an isolated disk. The original v2 disk continues to serve after capture. |
+| **Inspect an isolated v1 copy of the two acknowledged jobs** | The rehearsal below recovered both completed IDs on its own disk while v2 continued serving. |
+| **Hand the enrolled endpoint back to v1 with current data** | The [live handover](#authoritative-v1-handover) transferred all three jobs present at the final v2 fence. V1 then accepted job 4, which survived reboot. |
 
-**Repeat the two-job rehearsal.** In `nix develop`, inspect the journal and the original `counter`. It must be ready on the accepted v2 disk, serving exactly jobs 1 and 2, both complete. Keep the original v1 acceptance record, its Nix outputs and the verified pre-migration snapshot available. Startup requires 5632 MiB available RAM and 20 GiB free under the allocation directory. The workstation journals the rehearsal and parking as separate operations.
+**Repeat the two-job rehearsal in a separately prepared lab.** The commands below require an independently enrolled `counter` at accepted v2 with exactly jobs 1 and 2 complete, a retained v1 acceptance, its Nix outputs and a verified pre-migration snapshot. The current enrolled counter serves four jobs on v1, and its archived v2 disk contains three. Use a separate libvirt session or workstation and private operator state to recreate the two-job starting condition. Startup requires 5632 MiB available RAM and 20 GiB free under the allocation directory. The workstation journals the rehearsal and parking as separate operations.
 
 ```sh
 bash scripts/homelab-operation.sh status
@@ -836,4 +837,20 @@ Keep the rehearsal directory and its referenced journal files together. `source.
 
 **After interruption**, inspect the journal for a running operation. Once the lock is free, run `just release-status counter` and compare the original boot, services and rows with the saved source observations. Check the rehearsal receipts and the live domain named in `v1-guest/owner.json` if allocated. [Reconcile an unresolved journal entry](#operator-commands) against those observations. For an incomplete operation, retry the same command with the same ID. The controller revalidates the original source and captured files before reusing a recovery allocation.
 
-The recovered copy represents the instant of capture. A production cutover would also require coordinating later writes and reconciling the controller's accepted release and disk identity.
+##### Authoritative v1 handover
+
+Workstation operation `run-2iX5wodhqH` handed the enrolled `counter` endpoint from v2 to v1 on 2026-12-04. The operator submitted a third click to v2 after the isolated two-job rehearsal. Once it completed, the procedure masked and stopped both v2 services, confirmed zero running processes and a closed HTTP endpoint, and exported SQLite. It compared the export with the source rows again before detaching the disk. The schema conversion preserved all three completed IDs.
+
+The replacement retained the enrolled SSH endpoint and key. Before starting either v1 service, the procedure read back the installed SQLite file and verified its checksum, schema and rows. The controller accepted v1 on disk `counter-ffc226e72ab2` once the two running packages, HTTP and SQLite agreed. A fourth click completed on v1. Both the endpoint and SQLite reported all four completed jobs after a new boot.
+
+The following read-only checks compare the private handover receipt with the enrolled counter from the checkout inside `nix develop`.
+
+```sh
+lab_state="${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab"
+handover="$lab_state/reports/counter-authoritative-v1-01"
+jq '{phase, started, finished, archived, acceptance, source: .source_fenced.database, restored: .v1_restored.database}' "$handover/progress.json"
+just release-status counter | jq '{status, hold, accepted: .accepted.artifact.revision, disk: .live.disk_serial, jobs: .serving.observed.database.jobs}'
+just smoke counter 5bacbe5386ec24f7e80bf22448fab12d7571ab94
+```
+
+Keep the private `handover.py`, its `progress.json`, the converted database, the referenced journal directories, and the archived v2 enrollment under `$handover/original/`. The saved `original-domain.xml` refers to the historical enrollment path, which now holds the live v1 disk. The source and replacement share their enrolled SSH key and forwarded port. Keep the source detached and its systemd masks in place. The independent recovery kit is under `recovery/counter/` in operator state.

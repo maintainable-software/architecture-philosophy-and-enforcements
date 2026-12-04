@@ -51,9 +51,11 @@ complete after reboot. [Scenario catalog](docs/homelab-scenarios.md)
 
 After the rollback refusal, a separate VM booted the retained v1 release.
 Its web service and worker served both completed jobs from a copy of the
-v2 database converted to schema 1. The original disk stayed authoritative
-on v2. The operator then shut down the rehearsal VM and retained its disk.
-[V1 recovery evidence](docs/homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
+v2 database converted to schema 1. The operator parked that copy, then
+handed the enrolled endpoint back to v1 using a final export from v2.
+The replacement preserved a third job acknowledged by v2, accepted a
+fourth job on v1, and served all four after reboot.
+[V1 handover evidence](docs/homelab-scenarios.md#hand-the-live-counter-back-to-v1--proven)
 
 Start with the [checkpoint](PROGRESS.homelab.md) for accepted releases,
 serving disks and retained recovery material. The plan contains the

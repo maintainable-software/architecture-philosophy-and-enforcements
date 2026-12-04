@@ -165,10 +165,9 @@ upgrade, and `counter-recovery` for scheduled backup and disk replacement.
 Each target has its own persistent disk, SSH identity, private release
 repository and history across [promotions](#promotion).
 `just release-status counter` reads the accepted release and observes the
-running target. The separate guest used for the v1 recovery rehearsal
-has its own disk and SSH identity. The original target keeps its
-[accepted baseline](#accepted-baseline) while the operator checks the
-recovered copy. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
+running target. An isolated restore has its own disk and SSH identity. During a live
+handover the replacement takes over the enrolled endpoint, and the release history
+records its disk and [accepted baseline](#accepted-baseline). [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 
 ### Data Model
 
@@ -445,7 +444,9 @@ can then be inspected before either service writes. [SQLite disk-loss rehearsal]
 In the separate-disk v1 rehearsal, the recovered guest uses this marker
 while the operator checks the restored rows. On the authoritative v2 guest,
 systemd briefly freezes the running web and worker processes for the SQLite
-export, then thaws both on the same boot. [V1 recovery rehearsal](homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
+export, then thaws both on the same boot. During the subsequent live handover,
+the workstation stopped and persistently masked both v2 services before the final
+export and kept the source disk detached after cutover. [V1 recovery rehearsal](homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven) · [Live handover](homelab-scenarios.md#hand-the-live-counter-back-to-v1--proven)
 
 ## Meta And Internal Terms
 
