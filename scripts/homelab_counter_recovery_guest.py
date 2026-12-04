@@ -86,10 +86,11 @@ def release_writers(guest, restored):
     pending = restored["database"]
     complete = {**pending, "counts": [2, 2], "jobs": [[job_id, 1] for job_id, _ in pending["jobs"]]}
     check_current_rows = """
-import json, runpy, sys
+import json, sys
 from pathlib import Path
-read = runpy.run_path('/dev/stdin')['database_state']
-if read(Path(sys.argv[1])) not in json.loads(sys.argv[2]):
+probe = {"__name__": "counter_probe"}
+exec(compile(sys.stdin.buffer.read(), "counter_probe.py", "exec"), probe)
+if probe["database_state"](Path(sys.argv[1])) not in json.loads(sys.argv[2]):
     sys.exit('Unfenced SQLite rows differ from both recorded recovery states')
 """
     guest.remote("release-writers", ["bash", "-euc", '''

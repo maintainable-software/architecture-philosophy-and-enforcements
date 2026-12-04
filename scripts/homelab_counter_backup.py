@@ -216,10 +216,15 @@ WantedBy=timers.target
         systemctl("enable", "--now", TIMER)
         systemctl("is-active", "--quiet", TIMER)
     else:
-        systemctl("disable", "--now", TIMER)
-        # The journal lock excludes a running capture. Stop a service invocation
-        # that the timer queued just before disable acquired the journal.
-        systemctl("stop", service)
+        # Stop the linked timer before disable removes its unit file and reloads
+        # the manager. A retry may find only a failed timer with no fragment.
+        for name in (TIMER, service):
+            if systemctl("show", "-P", "LoadState", name, stdout=subprocess.PIPE).stdout.strip() == "loaded":
+                systemctl("stop", name)
+            if systemctl("show", "-P", "ActiveState", name, stdout=subprocess.PIPE).stdout.strip() == "failed":
+                systemctl("reset-failed", name)
+        if systemctl("show", "-P", "FragmentPath", TIMER, stdout=subprocess.PIPE).stdout.strip():
+            systemctl("disable", TIMER)
         for name in (TIMER, service):
             active = systemctl("show", "-P", "ActiveState", name, stdout=subprocess.PIPE).stdout.strip()
             require(active == "inactive", f"Expected {name} inactive, got {active}")
