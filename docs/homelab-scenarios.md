@@ -67,7 +67,13 @@ Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `repor
 
 Independent reads before and after the request matched on the boot ID, system profile, running packages, PIDs and systemd invocation IDs for both services. SQLite passed its integrity check and reported jobs 1 and 2 complete. Read-only HTTP smoke returned `(2,2)`. The release history and pre-migration snapshot checksums also matched. The private evidence index is `reports/counter-rollback-oezWKNIX/verification.json`, with the controller decision in `operations/run-XostPUBOyY/counter-rollback.json`. To repeat the refusal on this disk, read the two completed jobs first and use them as the baseline.
 
-**Could the exact v1 release serve again?** Yes, with a schema-1 database. The [verified pre-migration snapshot](#1-promote-a-qualified-stateful-release--proven) contains only job 1. Restoring it on a separate disk would recover v1’s historical `(1,1)`. Keeping job 2 requires recovering the later write as well. A reverse migration of a consistent v2 copy could preserve both completed job IDs at `(2,2)`. The live rehearsal verified refusal and continued v2 service. Both routes back to v1 await an end-to-end rehearsal. [Recovery options and verification criteria](../PLAN.homelab.md#returning-the-original-counter-to-v1)
+#### Recover both completed jobs on the retained v1 release — Proven
+
+On 2026-12-04, operation `run-dwB8cQjYp3` on controller `df26634` briefly froze the original v2 web and worker and captured both jobs through SQLite's backup API. The controller reversed the schema change on a copy. The [pre-migration snapshot](#1-promote-a-qualified-stateful-release--proven) supplied the schema definition. The v2 export supplied both completed jobs, including job 2, which was acknowledged after that snapshot.
+
+The retained v1 system `5bacbe53` booted on separate disk `counter-857033977825`. Both v1 services showed zero starts and zero PIDs when the restored database was read back. SQLite passed integrity checking with schema 1, column `jobs.done`, and IDs 1 and 2 complete. With both v1 services running their retained package, repeated HTTP reads returned `(2,2)`. The authoritative v2 disk continued on the same boot with both original processes and jobs. Restoring just the historical snapshot to serve `(1,1)` remains untested. [Recovery runbook](../PLAN.homelab.md#returning-the-original-counter-to-v1)
+
+The private index `reports/counter-v1-NN9NAy4o/verification.json` records independent pinned SSH, libvirt and SQLite comparisons. Run `run-TlSPEpDRzY` then powered down the rehearsal guest and confirmed its disk remained at `counter/v1-rehearsals/lossless-01/v1-guest/assets/system.qcow2`. [Operator handoff](../PROGRESS.homelab.md#fresh-session)
 
 ### 4. Recover SQLite after disk loss — Proven
 

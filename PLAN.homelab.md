@@ -791,6 +791,8 @@ After an interruption, inspect the [operation journal](#operator-commands) and `
 
 The retained v1 release (`5bacbe53`) requires schema 1. Selecting its NixOS generation leaves SQLite at schema 2, and the [writer fence](docs/DICTIONARY.md#writer-fence) on the original disk prevents both v1 services from starting. The counter rollback command ends at refusal. [Scenario 3 evidence](docs/homelab-scenarios.md#3-refuse-an-incompatible-rollback--proven)
 
+**Separate-disk recovery passed on 2026-12-04.** V1 served both completed jobs at (2,2), and the original v2 disk remained authoritative. The rehearsal disk is parked. [Observed releases, disks and evidence](docs/homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
+
 | Desired result | Recovery procedure to rehearse |
 |---|---|
 | **Run v1 with the data it last served** | Install the retained v1 release on a separate disk, hold both services, and restore the verified schema-1 snapshot from `operations/run-zp8R129vQO/pre-migration.sqlite3`. The expected state is job 1 complete at **(1,1)**. Job 2 was acknowledged after the snapshot. Keep the original v2 disk authoritative while inspecting this historical copy. |
@@ -801,9 +803,9 @@ For either rehearsal, check SQLite integrity, schema version, job columns, rows 
 From `nix develop`, choose a fresh rehearsal ID. The original `counter` must be serving the accepted v2 release with jobs 1 and 2 complete. The workstation needs capacity for one additional counter VM.
 
 ```sh
-just counter-v1-rehearse lossless-01
+just counter-v1-rehearse lossless-02
 # Inspect the running copy and its verification before parking the rehearsal disk.
-just counter-v1-rehearse lossless-01 --park
+just counter-v1-rehearse lossless-02 --park
 ```
 
 The first command verifies the retained releases and briefly freezes the original web and worker while SQLite exports a consistent database. A guest systemd service thaws both at exit, including on timeout. On a private copy, the controller renames `jobs.completed` to `jobs.done` and sets `user_version` to 1 in one transaction. It checks the resulting schema against the retained v1 snapshot and checks the data against the v2 export. The recovery VM boots the retained v1 system with both services fenced. An independent read of the restored file must match before the writers start. The command checks both running packages, SQLite rows, repeated HTTP reads and the original v2 boot, processes and release record.
