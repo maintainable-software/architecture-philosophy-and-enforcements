@@ -8,7 +8,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Persistent GitLab deployment passed on 2026-12-03.** The workstation installed the GitLab HTTP fixture on its own test VM at `bd2e8fd0`. [GitLab job #516838](https://gitlab.interactive-pioneers.com/jgsalomon/test-project/-/jobs/516838) rehearsed the upgrade to `9917d03c` and confirmed disposable cleanup. The operator then promoted that exact commit to the same persistent disk. Independent pinned HTTPS returned 200 and the full new SHA. The [checkpoint](PROGRESS.homelab.md) records the release evidence. Use the [deployment runbook](#persistent-gitlab-http-deployment) for a subsequent release.
 
-**Persistent counter promotion passed on 2026-12-04.** The dedicated VM booted the qualified v2 system on its original disk. Both services ran the qualified package, and job 1 survived the SQLite migration with one accepted and one completed job. Preserve this v2 disk for the incompatible rollback rehearsal. On an independently initialized v1 disk, `counter-partial` subsequently held v1 as accepted while v2 web served without its worker, then recovered job 2 exactly once and accepted v2. See the [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) and [counter release runbook](#promote-a-persistent-counter-release).
+**Three persistent counter rehearsals passed on 2026-12-04.** The original VM booted the qualified v2 system and preserved job 1 through SQLite migration. After job 2 completed, the controller refused rollback to v1 and both v2 services continued on the same boot with both jobs intact. On its independent disk, `counter-partial` held v1 as accepted while v2 web served without its worker, then recovered job 2 exactly once and accepted v2. See the [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) and [counter release runbook](#promote-a-persistent-counter-release).
 
 [Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Pending infrastructure scenarios](#prove-the-pending-infrastructure-scenarios) · [Counter app](#counter-app)
 
@@ -548,8 +548,8 @@ The [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) 
 |---|---|
 | 1. Promote a qualified stateful release | **Proven.** The dedicated counter target accepted v2 on its original v1 disk. Keep that disk, both releases, their private repository and the verified pre-migration snapshot. |
 | 2. Recover a partially activated release | **Proven.** On an independent disk, v1 remained accepted while v2 web served (2, 1) with its worker held. Reconciliation on the same boot completed job 2 once and accepted v2 at (2, 2). |
-| 3. Refuse an incompatible rollback | **Pending (next).** Continue from scenario 1’s accepted v2 disk. After a second job completes, prove the controller refuses v1 before switching either service. |
-| 4. Recover SQLite after disk loss | **Pending.** Use a separate disk and an ordinary scheduled backup containing one pending job. Verify the restored rows on a blank replacement disk before resuming the worker. |
+| 3. Refuse an incompatible rollback | **Proven.** On scenario 1’s v2 disk, the controller refused retained v1 before switching either service. The same boot, profile and both processes continued serving schema 2 with jobs 1 and 2 complete. |
+| 4. Recover SQLite after disk loss | **Pending (next).** Use a separate disk and an ordinary scheduled backup containing one pending job. Verify the restored rows on a blank replacement disk before resuming the worker. |
 
 **Pass condition.** Each rehearsal must meet its catalog entry’s pass condition. Mark it **Proven** only after observing that outcome, and record the tested revision, run ID, and evidence location in the catalog. Update the [implementation checkpoint](PROGRESS.homelab.md) as each result is verified. This milestone is complete when all four entries have recorded passing evidence.
 
@@ -608,7 +608,7 @@ for enrolled in counter counter-partial; do
 done
 ```
 
-At the last verified handoff, both targets were `ready`. The original `counter` retained scenario 1’s v2 disk at (1, 1) for scenario 3. The independent `counter-partial` disk retained scenario 2’s reconciled v2 at (2, 2). A `worker-held` target exposes fresh web, worker and SQLite observations under `.partial` in release status. [Verified handoff](PROGRESS.homelab.md)
+At the last verified handoff, both targets were `ready` at (2, 2). The original `counter` retained its v2 disk after refusing rollback to v1. The independent `counter-partial` disk retained scenario 2’s reconciled v2. A `worker-held` target exposes fresh web, worker and SQLite observations under `.partial` in release status. [Verified handoff](PROGRESS.homelab.md)
 
 For a separate smoke check on a settled target, select its name and use the accepted full SHA. Its private `main` may already point to another candidate.
 

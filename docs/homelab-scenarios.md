@@ -11,13 +11,13 @@ tags:
 
 # Homelab Infrastructure Scenario Catalog
 
-**Stateful promotion and recovery from partial activation passed on separate persistent counter VMs.** As of 2026-12-04, the [homelab](DICTIONARY.md#homelab) has passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. Refusing an incompatible rollback and recovering SQLite after disk loss still need end-to-end evidence. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
+**Three of four persistent counter rehearsals passed.** The original VM promoted v2 and refused rollback to v1 after a second write. A separate VM recovered from partial activation. SQLite recovery after disk loss is pending. As of 2026-12-04, the [homelab](DICTIONARY.md#homelab) has also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
 
 **Proven** means the stated observation was recorded in the environment identified in the row or section. **Pending** means the stated pass condition still needs to be observed. When a pending scenario passes, update its status with the tested revision, run ID, and evidence location. Keep private reports in operator state.
 
 ## Persistent counter rehearsals
 
-The [counter target](DICTIONARY.md#counter-target) supports [qualification](DICTIONARY.md#qualification), [promotion](DICTIONARY.md#promotion), read-only smoke, status and [reconciliation](DICTIONARY.md#reconciliation). Scenario 3 starts from the accepted v2 disk retained by scenario 1. Scenarios 2 and 4 need independently initialized counter disks. The enrolled [application server](DICTIONARY.md#application-server) and [GitLab test target](DICTIONARY.md#gitlab-test-target) each retain their own fixture. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
+The [counter target](DICTIONARY.md#counter-target) supports [qualification](DICTIONARY.md#qualification), [promotion](DICTIONARY.md#promotion), read-only smoke, status, [reconciliation](DICTIONARY.md#reconciliation) and refusal of an incompatible rollback. Scenario 3 starts from the accepted v2 disk retained by scenario 1. Scenarios 2 and 4 need independently initialized counter disks. The enrolled [application server](DICTIONARY.md#application-server) and [GitLab test target](DICTIONARY.md#gitlab-test-target) each retain their own fixture. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 
 Use the packaged `counter-v1` and `counter-v2` and the `nixosModules.counter` module. Both services use `/var/lib/homelab-counter/counter.sqlite3`. V2 renames the job column `done` to `completed`. Counts below are **(Accepted, Completed)**. Accepted counts clicks saved with a durable job. Completed counts jobs the worker has finished. Seed data through the app and record expected counts and job IDs independently. Take live smoke observations read-only. The supplied HTTP smoke reads the web package and both counts. Verify the running worker package separately. [Counter setup and smoke command](../PLAN.homelab.md#run-the-counter)
 
@@ -55,13 +55,17 @@ Under the operator's `nixos-homelab/` state directory, `counter/qualifications/<
 
 Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `reports/counter-partial-fuFtaMf1/verification.json` under the operator state directory. A second read after recovery found the same rows, counts and release history. The held promotion keeps `counter-partial-activation.json` and `pre-migration.sqlite3` in its journal directory. The reconciliation run keeps `counter-acceptance.json`. The original scenario 1 VM retained its v2 boot, disk, accepted release and (1, 1) throughout the before/after checks.
 
-### 3. Refuse an incompatible rollback — Pending
+### 3. Refuse an incompatible rollback — Proven
 
 - **What it proves.** The rollback command protects acknowledged writes when the retained binary cannot open the current schema.
 - **Prepare the app.** Continue from scenario 1. Under v2, accept a second click and wait for `(2,2)`. Record both job IDs and the schema version.
 - **Prepare the infrastructure.** Retain v1 as the previous release. Record the current boot and both service packages. Request rollback through the controller while the migrated v2 database is authoritative.
 - **Request rollback.** Run `just rollback-previous counter "Rehearse v2 to v1 rollback"`. Under the target lock, the controller verifies the retained package and its schema selector, then reads both services and the live SQLite database. When the live schema is newer, the command exits nonzero and the operation journal records the verified refusal in `counter-rollback.json`.
 - **Pass when** the controller refuses before switching either service. The same v2 boot and packages continue serving, schema version 2 and both completed jobs remain, and read-only smoke still returns `(2,2)`. A v1 process merely failing at startup would miss the controller guarantee.
+
+**Observed on 2026-12-04 with controller `c57536a` on disk `counter-cc10c539433e`.** Under v2 `0773865c`, run `run-6n0vrI7hSx` submitted one increment, received HTTP 202 at `(2,1)`, and observed job 2 complete. Run `run-XostPUBOyY` then requested rollback to retained v1 `5bacbe53`. The command exited 1 and the journal recorded the verified refusal because the live database had schema 2 and v1 supported schema 1.
+
+Independent reads before and after the request matched on the boot ID, system profile, running packages, PIDs and systemd invocation IDs for both services. SQLite passed its integrity check and reported jobs 1 and 2 complete. Read-only HTTP smoke returned `(2,2)`. The release history and pre-migration snapshot checksums also matched. The private evidence index is `reports/counter-rollback-oezWKNIX/verification.json`, with the controller decision in `operations/run-XostPUBOyY/counter-rollback.json`. To repeat the refusal on this disk, read the two completed jobs first and use them as the baseline.
 
 ### 4. Recover SQLite after disk loss — Pending
 
