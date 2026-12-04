@@ -42,7 +42,7 @@ Under the operator's `nixos-homelab/` state directory, `counter/qualifications/<
 - **What it proves.** A healthy web endpoint cannot cause the controller to accept an incomplete two-service deployment. After interruption the controller can determine which parts actually switched and finish safely.
 - **Prepare the app.** Use an independently initialized v1 counter disk. Complete one click, stop the worker, accept one more click, and record `(2,1)` and the pending job ID.
 - **Prepare the infrastructure.** Qualify v2. Arrange a controlled interruption after the database migrates and v2 web answers but before the v2 worker starts. Retain the operation record. Read the actual schema, running service packages, pending job, and last accepted release before retrying.
-- **Implementation needed.** The current promotion checks for one completed job before cutover. This rehearsal needs a controller path that admits the recorded pending job, holds the worker through migration, then resumes it on the same candidate.
+- **Run the rehearsal.** Qualify and promote on `counter-partial`. Its v2 promotion records the pending v1 job and stops with the v2 worker held. Inspect the reported evidence and `just release-status counter-partial`, then use `just release-reconcile counter-partial` to resume the same release. [Counter release runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 - **Pass when** the controller holds the release with v1 still recorded as last accepted, despite a successful v2 HTTP response. Reconcile and resume the same candidate. Both services end on v2, the migration is applied once, the known pending job completes once, and the final counts are `(2,2)`.
 
 ### 3. Refuse an incompatible rollback — Pending

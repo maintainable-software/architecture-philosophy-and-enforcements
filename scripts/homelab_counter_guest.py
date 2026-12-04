@@ -20,7 +20,7 @@ def _label(action):
     return f"counter-{action}-{uuid.uuid4().hex[:12]}"
 
 
-def activate(guest, outputs):
+def activate(guest, outputs, *, worker_held=False):
     system = outputs["system"]
     label = _label("activate")
     _, before = guest.remote(label + "-before", ["bash", "-euc", '''
@@ -34,21 +34,23 @@ def activate(guest, outputs):
         boot = guest.wait_boot(label, boot)
     guest.remote(label + "-ready", ["bash", "-euc", '''
       for attempt in $(seq 1 30); do
-        if systemctl is-active --quiet counter-worker && "$1/bin/counter" smoke http://127.0.0.1:8080 "$1"; then
+        if { [[ $2 == held ]] || systemctl is-active --quiet counter-worker; } &&
+            "$1/bin/counter" smoke http://127.0.0.1:8080 "$1"; then
           exit 0
         fi
         sleep 1
       done
       exit 1
-    ''', "--", outputs["fixture"]], max_seconds=45)
+    ''', "--", outputs["fixture"], "held" if worker_held else "running"], max_seconds=45)
     return boot
 
 
-def observe(guest, outputs, schema, expected_jobs=None):
-    """Check both running services, twice-read HTTP counts and independently read SQLite rows."""
-    _, proof = guest.remote(_label("observe"), [
-        "python3", "-", "observe", outputs["system"], outputs["fixture"],
-    ], input_path=PROBE)
+def observe(guest, outputs, schema, expected_jobs=None, *, worker_held=False):
+    """Verify live services (or the explicit hold), HTTP counts, and independent SQLite rows."""
+    command = ["python3", "-", "observe", outputs["system"], outputs["fixture"]]
+    if worker_held:
+        command.append("--worker-held")
+    _, proof = guest.remote(_label("observe"), command, input_path=PROBE)
     observation = json.loads(proof.read_text())
     database = observation["database"]
     require(database["schema"] == schema, f"Expected live database schema {schema}")
@@ -62,35 +64,69 @@ def observe(guest, outputs, schema, expected_jobs=None):
     return observation
 
 
+def increment(guest, outputs, accepted, completed):
+    _, reply = guest.remote(_label("increment"), [
+        "curl", "--noproxy", "*", "--silent", "--show-error", "--fail", "--max-time", "10",
+        "--request", "POST", "--write-out", "\n%{http_code}", "http://127.0.0.1:8080/api/increment",
+    ])
+    payload, status = reply.read_text().rsplit("\n", 1)
+    require(status == "202" and json.loads(payload) == {
+        "accepted": accepted, "completed": completed, "revision": outputs["fixture"],
+    }, "The v1 increment did not acknowledge the expected durable job")
+
+
+def await_completed(guest, outputs, total):
+    guest.remote(_label("await-job"), [
+        "bash", "-euc", '''
+          for attempt in $(seq 1 30); do
+            if "$1/bin/counter" smoke http://127.0.0.1:8080 "$1" |
+                jq -e --argjson n "$2" '.accepted == $n and .completed == $n'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+        ''', "--", outputs["fixture"], str(total),
+    ], max_seconds=45)
+
+
 def seed(guest, outputs):
     """Seed through the HTTP action once, also tolerating a previous interrupted seed."""
     before = observe(guest, outputs, 1)
     jobs = before["database"]["jobs"]
     require(len(jobs) <= 1, "Expected an empty or once-seeded v1 database")
     if not jobs:
-        _, reply = guest.remote(_label("increment"), [
-            "curl", "--noproxy", "*", "--silent", "--show-error", "--fail", "--max-time", "10",
-            "--request", "POST", "--write-out", "\n%{http_code}", "http://127.0.0.1:8080/api/increment",
-        ])
-        payload, status = reply.read_text().rsplit("\n", 1)
-        require(status == "202" and json.loads(payload) == {
-            "accepted": 1, "completed": 0, "revision": outputs["fixture"],
-        }, "The v1 increment did not acknowledge a single durable job")
-    # Poll the read-only app endpoint. Once complete there is no race between HTTP and SQL reads.
-    guest.remote(_label("await-job"), [
-        "bash", "-euc", '''
-          for attempt in $(seq 1 30); do
-            if "$1/bin/counter" smoke http://127.0.0.1:8080 "$1" | jq -e '.accepted == 1 and .completed == 1'; then
-              exit 0
-            fi
-            sleep 1
-          done
-          exit 1
-        ''', "--", outputs["fixture"],
-    ], max_seconds=45)
+        increment(guest, outputs, 1, 0)
+    await_completed(guest, outputs, 1)
     result = observe(guest, outputs, 1)
     require(result["database"]["counts"] == [1, 1], "Expected exactly one completed job after seeding")
     return result
+
+
+def seed_pending(guest, outputs, completed_jobs):
+    """Hold the v1 worker and identify exactly one new durable job, including after a retry."""
+    require(len(completed_jobs) == 1 and completed_jobs[0][1] == 1, "Expected one completed v1 baseline job")
+    guest.remote(_label("hold-worker"), ["python3", "-", "hold-worker", outputs["system"], outputs["fixture"]],
+                 input_path=PROBE)
+    before = observe(guest, outputs, 1, worker_held=True)
+    if before["database"]["jobs"] == completed_jobs:
+        increment(guest, outputs, 2, 1)
+        before = observe(guest, outputs, 1, worker_held=True)
+    jobs = before["database"]["jobs"]
+    require(len(jobs) == 2 and jobs[:1] == completed_jobs and jobs[1][1] == 0
+            and jobs[1][0] > jobs[0][0], "Expected the original completed ID and one new pending ID")
+    return before
+
+
+def resume_worker(guest, outputs, pending_jobs, *, expected_boot, expected_schema_cookie):
+    require(len(pending_jobs) == 2 and [done for _, done in pending_jobs] == [1, 0],
+            "Expected one completed and one pending job for worker recovery")
+    guest.remote(_label("resume-worker"), [
+        "python3", "-", "resume-worker", outputs["system"], outputs["fixture"],
+        json.dumps(pending_jobs), expected_boot, str(expected_schema_cookie),
+    ], input_path=PROBE)
+    await_completed(guest, outputs, 2)
+    return observe(guest, outputs, 2, expected_jobs=[[job_id, 1] for job_id, _ in pending_jobs])
 
 
 def require_boot_idle(guest):
@@ -100,12 +136,13 @@ def require_boot_idle(guest):
 def snapshot(guest, outputs, expected_jobs, destination, *, staged_system=None):
     """Fence v1 durably and independently verify the backup outside the guest before cutover."""
     destination = Path(destination)
-    require(len(expected_jobs) == 1 and expected_jobs[0][1] == 1, "Expected one completed seed job")
+    flags = [completed for _, completed in expected_jobs]
+    require(flags in ([1], [1, 0]), "Expected a completed seed job, optionally followed by a pending job")
     command = ["python3", "-", "snapshot", outputs["system"], outputs["fixture"]]
     if staged_system is not None:
         command.extend(["--staged-system", staged_system])
     _, exported = guest.remote(_label("fenced-backup"), command, input_path=PROBE)
-    expected = {"schema": 1, "counts": [1, 1], "jobs": expected_jobs}
+    expected = {"schema": 1, "counts": [len(flags), sum(flags)], "jobs": expected_jobs}
     require(database_state(exported) == expected, "Pre-migration SQLite backup lost the baseline job")
     with exported.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()

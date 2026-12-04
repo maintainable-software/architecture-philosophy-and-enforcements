@@ -155,9 +155,11 @@ boundary registry grants access. The registry gives this workspace the role
 
 ### Counter Target
 
-The workstation-owned VM selected by `counter` in release commands. It runs
-the counter web service and worker against one SQLite database. Its disk,
-SSH identity and release history persist across [promotions](#promotion).
+A workstation-owned VM running the counter web service and worker against
+one SQLite database. Release commands select `counter` for the original
+migration and rollback rehearsal, or `counter-partial` for the interrupted
+upgrade. Each target has its own persistent disk, SSH identity, private
+release repository and history across [promotions](#promotion).
 `just release-status counter` reads the accepted release and observes the
 running target. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 

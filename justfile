@@ -58,8 +58,8 @@ cleanup run_id:
     @python3 scripts/homelab-qualification.py cleanup "$@"
 
 # Verify teardown of an interrupted counter qualification.
-counter-cleanup run_id:
-    @bash scripts/homelab-release-command.sh cleanup counter "$@"
+counter-cleanup run_id target="counter":
+    @bash scripts/homelab-release-command.sh cleanup "$2" "$1"
 
 # Independently reclaim expired, orphaned qualification attempts.
 qualification-reap:

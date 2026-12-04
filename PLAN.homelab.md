@@ -46,7 +46,7 @@ virsh --readonly -c qemu:///system pool-list --all
 | **Builder VM** (`builder.lab.test`) | Has its own Linux filesystem, Git checkout and Nix store. Builds and retains releases, runs disposable tests and drives deployments over verified SSH. A restricted SFTP account serves an encrypted Restic repository on a separate persistent volume for recovery drills. |
 | **Application VM** (`app.lab.test`, target `lab`) | The existing hostname and target name identify the persistent deployment guest. It has its own bootloader, kernel, Nix store, identity and disk. Its selected workload configuration determines which services and ports exist. Give it no mounted checkout, host Nix store, shared folder or hypervisor control socket. |
 | **GitLab test target** (`gitlab-http.test`) | The workstation controller deploys the private GitLab HTTP fixture here. The VM retains its disk across releases. The runner requests disposable qualification and the operator controls promotion. See [Persistent GitLab HTTP deployment](#persistent-gitlab-http-deployment). |
-| **Counter target** (`counter.test`, target `counter`) | The workstation controller owns the separate `nixos-homelab-counter` domain in `qemu:///session`, pinned SSH identity, writable disk, and release history. The web service listens on guest loopback port 8080 and shares SQLite with the worker. The workstation reads it over pinned SSH and retains the pre-migration snapshot outside the VM. |
+| **Counter targets** | The workstation selects `counter` for the retained migration and rollback disk, and `counter-partial` for the interrupted upgrade. Each has a separate `nixos-homelab-TARGET` domain in `qemu:///session`, disk, pinned SSH identity, private repository and release history. Both run the counter on guest loopback port 8080 with a separate worker and SQLite database. |
 | **Disposable guests** | The builder starts small NixOS VMs for system tests. Workstation qualification uses temporary domains in the operator’s libvirt session and disks. Counter v2 qualification uses a fresh-install guest and a second guest for the upgrade. A separately identified blank disk exercises the enrolled lab’s remote installation and recovery. |
 
 Use a named private NAT network with outbound access for the builder. Use stable MAC reservations and local DNS. A reasonable initial choice is `192.168.100.0/24` with the builder at `.10` and app at `.20`. Inspect LAN, VPN, and libvirt routes first and choose an unused subnet. Parameterize it in the lab inventory. Verify name resolution from the builder and from the workstation browser. A lab-specific resolver or two local host entries suffice for the workstation. There is no need to open a home router port.
@@ -602,17 +602,19 @@ accepted=$(jq -er '.accepted.artifact.revision' "$counter_state/releases/counter
 just smoke counter "$accepted"
 ```
 
-At the December 4 handoff, the accepted release was v2 `0773865c`, with schema 2 and job 1 complete. The [checkpoint](PROGRESS.homelab.md) identifies both release SHAs and their qualification and promotion evidence. The deployed controller supports first installation of v1 and qualification of v2 against accepted v1. The controller reserves the single persistent domain name `nixos-homelab-counter` in the operator’s `qemu:///session`. Changing the state directory still addresses that same name. Scenario 2 needs independently selectable v1 disk and release state, support for one pending job, and a controlled interruption before worker startup. Keep the existing v2 target for scenario 3. Counter rollback, scheduled SQLite backup and blank-disk restore still need controller support and live evidence.
+The original `counter` target retains scenario 1’s accepted v2 release for scenario 3. Use `counter-partial` for scenario 2. Selecting it changes the libvirt domain, ownership checks, private repository, qualification records and release state. Both targets use the same reviewed counter packages and `infra/targets/counter/schema` selector.
 
-**Prepare a fresh source repository.** This setup is for a workstation with initialized homelab operator state, a settled journal, and no existing counter target. Inspect `virsh --readonly -c qemu:///session list --all` and the private state before using it. Each VM uses pinned SSH, 2 vCPUs and 3584 MiB RAM. Its startup preflight requires at least 5632 MiB available RAM and 20 GiB free under the allocation directory. Qualification also needs Nix build inputs, npm packages and the Trivy advisory database.
+**Prepare a fresh source repository.** The example below creates a new `counter-partial` history from the current committed controller checkout. An existing target keeps its repository. Inspect the journal, state directory and `virsh --readonly -c qemu:///session list --all` before starting. Each VM uses pinned SSH, 2 vCPUs and 3584 MiB RAM. Its startup preflight requires at least 5632 MiB available RAM and 20 GiB free under the allocation directory. Qualification also needs Nix build inputs, npm packages and the Trivy advisory database.
 
-The controller opens `$counter_state/source.git`, a private bare repository with full history and a direct `refs/heads/main`. Each release commit selects a packaged version with a newline-terminated `1` or `2` in `infra/targets/counter/schema`. Its Git objects for `counter-app/`, `flake.nix` and `flake.lock` must match the controller checkout’s committed `HEAD`. The first v1 commit needs a parent. The controller uses that parent as the start of the governed range for the [release policy](#release-policy). The observed rehearsal used `6dfee62` as that parent. New release commits will have their own SHAs.
+The controller opens `$counter_state/source.git`, a private bare repository with full history and a direct `refs/heads/main`. Each release commit selects a packaged version with a newline-terminated `1` or `2` in `infra/targets/counter/schema`. Its Git objects for `counter-app/`, `flake.nix` and `flake.lock` must match the controller checkout’s committed `HEAD`. The first v1 commit needs a parent. The controller uses that parent as the start of the governed range for the [release policy](#release-policy). Scenario 1 used `6dfee62` as that parent. New release commits will have their own SHAs.
 
-The following example prepares v1 and its v2 successor in a private working copy. Set the operator’s Git author identity first. Run it from the controller checkout, with `counter_state` set as above. The exclusive directory creation stops the example if previous counter state exists.
+The following example prepares v1 and its v2 successor in a private working copy. Set the operator’s Git author identity first. Run it from a clean controller checkout. The exclusive directory creation stops the example if previous counter state exists.
 
 ```sh
-bash scripts/homelab-operation.sh run counter-repository \
-  "Prepare fresh counter release history and publish private v1 main" \
+target=counter-partial
+counter_state="$lab_state/$target"
+bash scripts/homelab-operation.sh run "$target-repository" \
+  "Prepare fresh $target release history and publish private v1 main" \
   bash -euo pipefail -c '
     umask 077
     dir=$1
@@ -621,7 +623,7 @@ bash scripts/homelab-operation.sh run counter-repository \
     git init --bare --initial-branch=main "$dir/source.git"
     git clone --no-local "$2" "$work"
     git -C "$work" remote remove origin
-    git -C "$work" switch --detach 6dfee62
+    git -C "$work" switch --detach "$(git -C "$2" rev-parse HEAD)"
     for path in counter-app flake.nix flake.lock; do
       test "$(git -C "$work" rev-parse "HEAD:$path")" = "$(git -C "$2" rev-parse "HEAD:$path")"
     done
@@ -644,34 +646,44 @@ bash scripts/homelab-operation.sh run counter-repository \
 ```sh
 v1=$(git -C "$counter_state/source.git" rev-parse refs/heads/main)
 v1_run="counter-v1-$(date -u +%Y%m%dT%H%M%SZ)"
-just qualify counter "$v1" "$v1_run"
-just promote counter "$v1" "$v1_run"
-just smoke counter "$v1"
+just qualify "$target" "$v1" "$v1_run"
+just promote "$target" "$v1" "$v1_run"
+just smoke "$target" "$v1"
 ```
 
-**Upgrade an accepted v1 target.** Start with the one completed job recorded at v1 acceptance and a clean release status. In the example above, `rehearsal-work` retains v2 as its tip. Advance only the private repository from the accepted v1 SHA to its v2 child. Keep the workstation checkout on `nixos-project-setup`.
+**Upgrade an accepted v1 target.** Set `target` to its enrolled name and `counter_state` to `$lab_state/$target`. Start with the one completed job recorded at v1 acceptance and a clean release status. In the example above, `rehearsal-work` retains v2 as its tip. Advance only the private repository from the accepted v1 SHA to its v2 child. Keep the workstation checkout on `nixos-project-setup`.
 
 ```sh
-just release-status counter | jq -e '.status == "ready" and .accepted.artifact.schema == 1'
-v1=$(jq -er '.accepted.artifact | select(.schema == 1) | .revision' "$counter_state/releases/counter/state.json")
+just release-status "$target" | jq -e '.status == "ready" and .accepted.artifact.schema == 1'
+v1=$(jq -er '.accepted.artifact | select(.schema == 1) | .revision' "$counter_state/releases/$target/state.json")
 v2=$(git -C "$counter_state/rehearsal-work" rev-parse HEAD)
-bash scripts/homelab-operation.sh run counter-repository "Advance counter main from $v1 to $v2" \
+bash scripts/homelab-operation.sh run "$target-repository" "Advance $target main from $v1 to $v2" \
   bash -euo pipefail -c '
+    exec 8<"$1/releases/$4/lock"
+    flock -x 8
     test "$(git -C "$1/rehearsal-work" rev-parse "$3^")" = "$2"
     git -C "$1/rehearsal-work" push --force-with-lease="refs/heads/main:$2" "$1/source.git" "$3:refs/heads/main"
     test "$(git -C "$1/source.git" rev-parse refs/heads/main)" = "$3"
     echo "Verified counter main moved from $2 to $3" > "$HOMELAB_OBSERVATION_FILE"
-  ' -- "$counter_state" "$v1" "$v2"
+  ' -- "$counter_state" "$v1" "$v2" "$target"
 v2_run="counter-v2-$(date -u +%Y%m%dT%H%M%SZ)"
-just qualify counter "$v2" "$v2_run"
-just promote counter "$v2" "$v2_run"
-just smoke counter "$v2"
+just qualify "$target" "$v2" "$v2_run"
+just promote "$target" "$v2" "$v2_run"
+# On counter-partial, inspect and reconcile the hold below. On counter, smoke v2 now.
 ```
 
-Qualification runs the repository suite in a disposable guest, executes the packaged Chromium suite in the Nix sandbox and records the scanner results. Both versions need a fresh install. V2 additionally upgrades a separate disk independently seeded with v1 and one completed job. The report at `$counter_state/qualifications/QUALIFICATION_ID/report.json` must identify the exact tested outputs and confirm removal of each guest and disk. A changed baseline or changed controller inputs require a fresh qualification ID.
+**Observe and finish scenario 2.** On `counter-partial`, v2 promotion returns `held` after the web service has migrated SQLite and answered two read-only requests. The v1 release remains accepted. The controller records one completed job and a second pending job before migration, then compares the same IDs and counts on the v2 boot. Inspect the release state and the evidence file reported by promotion before allowing the worker to start.
 
-Promotion verifies the retained system and package NAR hashes and creates the immutable `release/counter/FULL_SHA` tag. Before the v2 migration, the controller sets the [writer fence](docs/DICTIONARY.md#writer-fence), stops both v1 services, and verifies that the external SQLite backup contains the original completed job. It verifies the original disk, the booted system and the package used by both running processes. It advances acceptance only after two HTTP reads agree with the SQLite counts and a separate query confirms the expected schema and job IDs. The original promotion’s journal directory holds `pre-migration.sqlite3`. The release history in `$counter_state/releases/counter/state.json` links to `operations/run-…/counter-acceptance.json`. Each acceptance records the qualification ID and report hash. The controller binds the bare repository to its path, device and inode. Preserve that repository, the retained outputs in `counter/artifacts/`, the enrolled disk and SSH credentials in `counter/persistent/`, and the private qualification, release and journal records.
+```sh
+just release-status counter-partial | jq '{status, accepted: .accepted.artifact.revision, phase: .pending.phase, live: .live.revision}'
+just release-reconcile counter-partial
+just smoke counter-partial "$v2"
+```
 
-**Recover an interrupted operation.** Inspect the workstation journal, `just release-status counter` and the corresponding private records. Follow the [journal reconciliation procedure](#operator-commands) before starting a new mutating command. For an interrupted disposable run, `just counter-cleanup "$qualification_id"` verifies teardown for that run. Use a new qualification ID after an incomplete or failed run.
+Qualification runs the repository suite in a disposable guest, executes the packaged Chromium suite in the Nix sandbox and records the scanner results. Both versions need a fresh install. V2 additionally upgrades a separate disk independently seeded with v1 and one completed job. For `counter-partial`, that disposable upgrade queues a second job while the worker is held, verifies the web-only v2 boot, then resumes the worker and checks both original job IDs. The report at `$counter_state/qualifications/QUALIFICATION_ID/report.json` must identify the exact tested outputs and confirm removal of each guest and disk. A changed baseline or changed controller inputs require a fresh qualification ID.
 
-For a pending persistent promotion, `just release-reconcile counter` uses the recorded candidate, report and phase. If boot selection was interrupted on the original boot, the controller verifies the disk and boot, confirms that the profile selects the original or candidate system, checks that no shutdown or switch is in progress, and rechecks the current main tip and release tag before retrying. For v2 it also checks the fenced database against the retained snapshot. If the exact candidate has booted, it verifies the running services and rows on that boot. A missing worker or conflicting identity leaves the previous acceptance in place. These recovery checks have controller regression coverage. The live partial-activation drill with a pending job remains scenario 2.
+Promotion verifies the retained system and package NAR hashes and creates the immutable `release/TARGET/FULL_SHA` tag. Before the v2 migration, the controller sets the [writer fence](docs/DICTIONARY.md#writer-fence), stops both v1 services, and verifies that the external SQLite backup contains the original completed job. It verifies the original disk, the booted system and the package used by both running processes. It advances acceptance only after two HTTP reads agree with the SQLite counts and a separate query confirms the expected schema and job IDs. The original promotion’s journal directory holds `pre-migration.sqlite3`. The release history in `$counter_state/releases/$target/state.json` links to `operations/run-…/counter-acceptance.json`. Each acceptance records the qualification ID and report hash. The controller binds the bare repository to its path, device and inode. Preserve that repository, the retained outputs in `$counter_state/artifacts/`, the enrolled disk and SSH credentials in `$counter_state/persistent/`, and the private qualification, release and journal records.
+
+**Recover an interrupted operation.** Inspect the workstation journal, `just release-status "$target"` and the corresponding private records. Follow the [journal reconciliation procedure](#operator-commands) before starting a new mutating command. For an interrupted disposable run, `just counter-cleanup "$qualification_id" "$target"` verifies teardown for that target and run. Use a new qualification ID after an incomplete or failed run.
+
+For a pending persistent promotion, `just release-reconcile "$target"` uses the recorded candidate, report and phase. If boot selection was interrupted on the original boot, the controller verifies the disk and boot, confirms that the profile selects the original or candidate system, checks that no shutdown or switch is in progress, and rechecks the current main tip and release tag before retrying. For v2 it also checks the fenced database against the retained snapshot. If the exact candidate has booted, it verifies the running services and rows on that boot. A missing worker or conflicting identity leaves the previous acceptance in place. These recovery checks have controller regression coverage. The live partial-activation drill with a pending job remains scenario 2.

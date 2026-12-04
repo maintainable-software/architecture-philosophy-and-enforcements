@@ -27,6 +27,29 @@ class CounterDiskOwnership(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
             vm.cleanup(self.directory)
 
+    def test_partial_target_has_a_separate_persistent_domain_and_rejects_default_target_access(self):
+        owner = vm._owner(self.directory, create=True, target="counter-partial")
+        self.assertEqual(owner["name"], "nixos-homelab-counter-partial")
+        with self.assertRaisesRegex(RuntimeError, "different target"):
+            vm.connect(self.directory, self.directory)
+
+    def test_only_the_qualifying_target_can_clean_up_its_disposable_counter(self):
+        owner = vm._owner(self.directory, create=True, disposable=True, target="counter-partial")
+        with patch.object(vm, "teardown") as teardown:
+            with self.assertRaisesRegex(RuntimeError, "different target"):
+                vm.cleanup(self.directory)
+            teardown.assert_not_called()
+            vm.cleanup(self.directory, target="counter-partial")
+            teardown.assert_called_once_with(self.directory, owner)
+
+    def test_existing_counter_enrollment_without_target_stays_bound_to_the_original_name(self):
+        owner = vm._owner(self.directory, create=True)
+        del owner["target"]
+        write_json(self.directory / "owner.json", owner)
+        self.assertEqual(vm._owner(self.directory)["name"], "nixos-homelab-counter")
+        with self.assertRaisesRegex(RuntimeError, "different target"):
+            vm._owner(self.directory, create=True, target="counter-partial")
+
     def test_cleanup_preserves_a_replacement_disk_at_a_disposable_path(self):
         vm._owner(self.directory, create=True, disposable=True)
         assets = self.directory / "assets"

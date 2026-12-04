@@ -40,11 +40,11 @@ class Machines:
     def __init__(self):
         self.vms = {}
 
-    def ensure(self, directory, run, *, disposable=False):
+    def ensure(self, directory, run, *, disposable=False, target=TARGET):
         directory.mkdir(mode=0o700, exist_ok=True)
         return self.vms.setdefault(directory, {"disk_serial": directory.name, "boot": 0, "system": SYSTEM + "0", "jobs": []})
 
-    def connect(self, directory, run):
+    def connect(self, directory, run, *, target=TARGET):
         return self.vms[directory]
 
     def identity(self, guest):
@@ -52,7 +52,7 @@ class Machines:
                     marker_sha256="marker", boot_id=str(guest["boot"]), system=guest["system"],
                     profile=guest.get("profile", guest["system"]), booted=guest["system"])
 
-    def cleanup(self, directory):
+    def cleanup(self, directory, *, target=TARGET):
         self.vms.pop(directory, None)
         return {"guest_absent": True, "disk_absent": True}
 
@@ -66,29 +66,40 @@ class Workload:
     def require_boot_idle(self, guest):
         pass
 
-    def activate(self, guest, artifact):
+    def activate(self, guest, artifact, *, worker_held=False):
         guest["profile"] = artifact["system"]
         if self.interrupt_before_reboot:
             raise RuntimeError("Interrupted after profile change")
         self.switches += 1
         guest["boot"] += 1
         guest["system"] = artifact["system"]
-        guest["worker"] = True
+        guest["worker"] = not worker_held
         if self.interrupt:
             guest["worker"] = False
             raise RuntimeError("Lost worker during activation")
 
-    def observe(self, guest, artifact, schema, expected_jobs=None):
-        if not guest.get("worker") or guest["system"] != artifact["system"]:
+    def observe(self, guest, artifact, schema, expected_jobs=None, *, worker_held=False):
+        if guest.get("worker") != (not worker_held) or guest["system"] != artifact["system"]:
             raise RuntimeError("Incomplete activation")
         jobs = guest["jobs"]
         if expected_jobs is not None and jobs != expected_jobs:
             raise RuntimeError("Unexpected counter rows")
-        return {"database": {"counts": [len(jobs), len(jobs)], "jobs": jobs, "schema": schema}}
+        return {"boot_id": str(guest["boot"]), "schema_cookie": schema + 1,
+                "database": {"counts": [len(jobs), sum(flag for _, flag in jobs)], "jobs": jobs, "schema": schema}}
 
     def seed(self, guest, artifact):
         guest["jobs"] = [[72, 1]]
         return self.observe(guest, artifact, 1)
+
+    def seed_pending(self, guest, artifact, baseline_jobs):
+        guest.update(worker=False, jobs=[*baseline_jobs, [91, 0]])
+        return self.observe(guest, artifact, 1, worker_held=True)
+
+    def resume_worker(self, guest, artifact, pending_jobs, *, expected_boot, expected_schema_cookie):
+        if expected_boot != str(guest["boot"]) or expected_schema_cookie != artifact["schema"] + 1:
+            raise RuntimeError("Counter boot or schema changed")
+        guest.update(worker=True, jobs=[[72, 1], [91, 1]])
+        return self.observe(guest, artifact, 2)
 
     def snapshot(self, guest, artifact, expected_jobs, destination, *, staged_system=None):
         destination.write_bytes(b"known original job")
@@ -140,6 +151,72 @@ class CounterReleaseTests(unittest.TestCase):
         self.ctl.promote(baseline, "qualified-1", directory(self.run / "v1"))
         return baseline
 
+    def use_partial_target(self):
+        self.ctl = CounterRelease(self.root, self.artifacts, self.machines, self.workload, target="counter-partial")
+        with target_lock(self.root, "counter-partial"):
+            pass
+
+    def test_partial_web_holds_v1_until_explicit_worker_recovery_on_same_boot(self):
+        self.use_partial_target()
+        baseline = self.accept_baseline()
+        revision = self.release(2)
+        qualification = read_json(self.ctl.job("qualified-2") / "report.json")
+        upgrade = qualification["checks"]["upgrade"]["evidence"]
+        self.assertEqual(upgrade["partial_activation"]["seeded_v1"]["database"]["counts"], [2, 1])
+        self.assertEqual(upgrade["partial_activation"]["observed"]["database"]["jobs"], [[72, 1], [91, 0]])
+        self.assertEqual(upgrade["observed"]["database"]["jobs"], [[72, 1], [91, 1]])
+        held = self.ctl.promote(revision, "qualified-2", directory(self.run / "partial"))
+        proof = read_json(Path(held["evidence"]))
+        self.assertEqual(held["accepted"], baseline)
+        self.assertEqual(proof["observed"]["database"], {"schema": 2, "counts": [2, 1], "jobs": [[72, 1], [91, 0]]})
+        self.assertEqual(self.ctl.state()["accepted"]["artifact"]["revision"], baseline)
+        status = self.ctl.status(directory(self.run / "observe"))
+        self.assertEqual(status["partial"]["database"]["counts"], [2, 1])
+        self.assertEqual(status["status"], "held")
+
+        repeated = self.ctl.promote(revision, "qualified-2", directory(self.run / "repeat"))
+        self.assertEqual(repeated["status"], "held")
+        self.assertFalse(self.machines.vms[self.ctl.persistent]["worker"])
+        self.ctl.continue_release(self.ctl.state(), directory(self.run / "resume"), resume_original=True)
+        accepted = self.ctl.state()["accepted"]
+        self.assertEqual(accepted["artifact"]["revision"], revision)
+        self.assertEqual(accepted["identity"]["boot_id"], proof["identity"]["boot_id"])
+        self.assertEqual(accepted["observed"]["database"], {"schema": 2, "counts": [2, 2], "jobs": [[72, 1], [91, 1]]})
+        self.assertEqual(accepted["partial_activation"]["evidence"], held["evidence"])
+
+    def test_reconciles_after_worker_completed_but_its_acknowledgment_was_lost(self):
+        self.use_partial_target()
+        baseline = self.accept_baseline()
+        revision = self.release(2)
+        self.ctl.promote(revision, "qualified-2", directory(self.run / "partial"))
+        resume_worker = self.workload.resume_worker
+
+        def lose_reply(*args, **kwargs):
+            resume_worker(*args, **kwargs)
+            raise RuntimeError("Lost worker reply")
+
+        self.workload.resume_worker = lose_reply
+        with self.assertRaisesRegex(RuntimeError, "Lost worker reply"):
+            self.ctl.continue_release(self.ctl.state(), directory(self.run / "failed"), resume_original=True)
+        self.assertEqual(self.ctl.state()["pending"]["phase"], "resuming-worker")
+        self.assertEqual(self.ctl.state()["accepted"]["artifact"]["revision"], baseline)
+        self.workload.resume_worker = resume_worker
+        self.ctl.continue_release(self.ctl.state(), directory(self.run / "resume"), resume_original=True)
+        self.assertEqual(self.ctl.state()["accepted"]["observed"]["database"]["jobs"], [[72, 1], [91, 1]])
+        self.assertEqual(len(self.ctl.state()["history"]), 2)
+
+    def test_rejects_replaced_pending_row_before_releasing_worker(self):
+        self.use_partial_target()
+        baseline = self.accept_baseline()
+        revision = self.release(2)
+        self.ctl.promote(revision, "qualified-2", directory(self.run / "partial"))
+        guest = self.machines.vms[self.ctl.persistent]
+        guest["jobs"] = [[72, 1], [92, 0]]
+        with self.assertRaisesRegex(RuntimeError, "Unexpected counter rows"):
+            self.ctl.continue_release(self.ctl.state(), directory(self.run / "changed"), resume_original=True)
+        self.assertFalse(guest["worker"])
+        self.assertEqual(self.ctl.state()["accepted"]["artifact"]["revision"], baseline)
+
     def test_promotes_original_disk_with_one_job_after_verified_cleanup(self):
         self.accept_baseline()
         revision = self.release(2)
@@ -187,10 +264,10 @@ class CounterReleaseTests(unittest.TestCase):
         self.accept_baseline()
         cleanup = self.machines.cleanup
 
-        def cleanup_except_upgrade(directory):
+        def cleanup_except_upgrade(directory, *, target=TARGET):
             if directory.name == "upgrade":
                 raise RuntimeError("Upgrade disk removal unconfirmed")
-            return cleanup(directory)
+            return cleanup(directory, target=target)
 
         self.machines.cleanup = cleanup_except_upgrade
         with self.assertRaisesRegex(RuntimeError, "disk removal unconfirmed"):

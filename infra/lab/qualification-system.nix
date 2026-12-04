@@ -135,11 +135,15 @@ let
           enable = true;
           package = pkgs.callPackage (source + "/counter-app/package.nix") { schema = counterSchema; };
         };
-        # A reboot during pre-migration backup must keep both v1 writers stopped.
-        systemd.services = lib.optionalAttrs (counterSchema == 1) (lib.genAttrs
-          [ "counter-web" "counter-worker" ] (_: {
-            unitConfig.ConditionPathExists = "!/var/lib/homelab/counter-cutover/v1-fenced";
-          }));
+        # A reboot during backup must keep both v1 writers stopped. The
+        # partial-activation rehearsal also holds the worker through the v2 boot.
+        systemd.services = let
+          v1Fence = lib.optional (counterSchema == 1) "!/var/lib/homelab/counter-cutover/v1-fenced";
+        in {
+          counter-web.unitConfig.ConditionPathExists = v1Fence;
+          counter-worker.unitConfig.ConditionPathExists =
+            v1Fence ++ [ "!/var/lib/homelab/counter-cutover/worker-held" ];
+        };
       }
     ];
   };

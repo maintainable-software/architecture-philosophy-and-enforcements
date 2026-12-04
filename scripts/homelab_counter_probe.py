@@ -10,10 +10,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 
 DATABASE = Path("/var/lib/homelab-counter/counter.sqlite3")
 FENCE = Path("/var/lib/homelab/counter-cutover/v1-fenced")
+WORKER_HOLD = FENCE.with_name("worker-held")
 SERVICES = {"web": "serve", "worker": "worker"}
 
 
@@ -22,7 +24,7 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def database_state(path):
+def read_database(path):
     uri = path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("BEGIN")
@@ -35,7 +37,12 @@ def database_state(path):
         counts = db.execute("SELECT id, accepted, completed FROM counters ORDER BY id").fetchall()
         require(len(counts) == 1 and counts[0][0] == 1, "Invalid counter row")
         jobs = [list(row) for row in db.execute(f"SELECT id, {flag} FROM jobs ORDER BY id")]
-        return {"schema": version, "counts": list(counts[0][1:]), "jobs": jobs}
+        cookie = db.execute("PRAGMA schema_version").fetchone()[0]
+        return {"schema": version, "counts": list(counts[0][1:]), "jobs": jobs}, cookie
+
+
+def database_state(path):
+    return read_database(path)[0]
 
 
 def system_identity(expected, staged_system=None):
@@ -82,26 +89,84 @@ def process_identity(role, package):
     return {"package": package, "unit": unit, "pid": pid}
 
 
-def observe(system, package):
+def held_worker():
+    require(WORKER_HOLD.is_file(), "The worker hold is missing")
+    unit = "counter-worker.service"
+    state = subprocess.check_output(["systemctl", "show", unit, "-P", "ActiveState"], text=True).strip()
+    pid = int(subprocess.check_output(["systemctl", "show", unit, "-P", "MainPID"]))
+    require(state == "inactive" and pid == 0, "Held counter worker is still running")
+    return {"unit": unit, "state": state, "pid": pid, "hold": str(WORKER_HOLD)}
+
+
+def observe(system, package, worker_held=False):
     boot_id = system_identity(system)
-    processes = {role: process_identity(role, package) for role in SERVICES}
+    web = process_identity("web", package)
+    worker = held_worker() if worker_held else process_identity("worker", package)
     smoke = []
     for _ in range(2):
         response = subprocess.check_output(
             [package + "/bin/counter", "smoke", "http://127.0.0.1:8080", package], timeout=10)
         smoke.append(json.loads(response))
-    return {"system": system, "boot_id": boot_id, **processes,
-            "smoke": smoke, "database": database_state(DATABASE)}
+    database, cookie = read_database(DATABASE)
+    return {"system": system, "boot_id": boot_id, "web": web, "worker": worker,
+            "smoke": smoke, "database": database, "schema_cookie": cookie}
+
+
+def write_marker(path):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("ab") as marker:
+        os.fsync(marker.fileno())
+    subprocess.run(["sync", "-f", str(path)], check=True)
+
+
+def hold_worker(system, package):
+    system_identity(system)
+    database = database_state(DATABASE)
+    require(not FENCE.exists() and database["schema"] == 1,
+            "Worker preparation requires the writable v1 database")
+    unit = subprocess.check_output(["systemctl", "cat", "counter-worker"], text=True)
+    require(f"ConditionPathExists=!{WORKER_HOLD}" in unit.splitlines(),
+            "The enrolled worker unit cannot honor the persistent hold")
+    if WORKER_HOLD.exists() and database["counts"] == [1, 1]:
+        # A previous POST may have lost its reply. Drain the old web process
+        # before re-reading the rows and deciding whether to submit it again.
+        subprocess.run(["systemctl", "restart", "counter-web"], check=True)
+        for _ in range(30):
+            if subprocess.run([package + "/bin/counter", "smoke", "http://127.0.0.1:8080", package],
+                              stdout=subprocess.DEVNULL, timeout=10).returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("The v1 web service did not return after retrying worker preparation")
+    process_identity("web", package)
+    write_marker(WORKER_HOLD)
+    subprocess.run(["systemctl", "stop", "counter-worker"], check=True)
+    held_worker()
+
+
+def resume_worker(system, package, pending_jobs, expected_boot, expected_schema_cookie):
+    require(system_identity(system) == expected_boot, "The partial-activation boot changed before worker recovery")
+    process_identity("web", package)
+    require(FENCE.is_file(), "Cannot resume without the original v1 writer fence")
+    database, cookie = read_database(DATABASE)
+    require(cookie == expected_schema_cookie, "The partial-activation database schema changed before worker recovery")
+    final_jobs = [[job_id, 1] for job_id, _ in pending_jobs]
+    require(database["schema"] == 2 and database["jobs"] in (pending_jobs, final_jobs)
+            and database["counts"] == [2, sum(done for _, done in database["jobs"])],
+            "Cannot resume a worker on a different schema or job set")
+    if WORKER_HOLD.exists():
+        held_worker()
+        require(database["jobs"] == pending_jobs, "Held worker's pending job has changed")
+        WORKER_HOLD.unlink()
+        subprocess.run(["sync", "-f", str(WORKER_HOLD.parent)], check=True)
+    # Repeating this start also recovers a disconnect between unlink and start.
+    subprocess.run(["systemctl", "start", "counter-worker"], check=True)
 
 
 def fenced_backup(system, staged_system=None):
     system_identity(system, staged_system)
     require(database_state(DATABASE)["schema"] == 1, "Pre-migration backup requires schema 1")
-    FENCE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with FENCE.open("ab") as fence:
-        os.fsync(fence.fileno())
-    # Flush the marker and its newly created directory before stopping either writer.
-    subprocess.run(["sync", "-f", str(FENCE)], check=True)
+    write_marker(FENCE)
     units = [f"counter-{role}.service" for role in SERVICES]
     subprocess.run(["systemctl", "stop", *units], check=True)
     for unit in units:
@@ -121,16 +186,26 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("boot-idle")
-    for command in ("snapshot", "observe"):
+    for command in ("snapshot", "observe", "hold-worker", "resume-worker"):
         p = commands.add_parser(command)
         p.add_argument("system")
         p.add_argument("package")
         if command == "snapshot":
             p.add_argument("--staged-system")
+        elif command == "observe":
+            p.add_argument("--worker-held", action="store_true")
+        elif command == "resume-worker":
+            p.add_argument("pending_jobs", type=json.loads)
+            p.add_argument("expected_boot")
+            p.add_argument("expected_schema_cookie", type=int)
     args = parser.parse_args()
     if args.command == "boot-idle":
         require_boot_idle()
     elif args.command == "snapshot":
         fenced_backup(args.system, args.staged_system)
+    elif args.command == "hold-worker":
+        hold_worker(args.system, args.package)
+    elif args.command == "resume-worker":
+        resume_worker(args.system, args.package, args.pending_jobs, args.expected_boot, args.expected_schema_cookie)
     else:
-        print(json.dumps(observe(args.system, args.package)))
+        print(json.dumps(observe(args.system, args.package, args.worker_held)))
