@@ -56,7 +56,8 @@ handed the enrolled endpoint back to v1 using a final export from v2.
 The replacement preserved a third job acknowledged by v2, accepted a
 fourth job on v1, and served all four after reboot. A separate restore
 of the historical snapshot served just the first job while the enrolled
-counter served all four. The operator parked the historical copy.
+counter served all four. The operator later removed the retired drill
+disks and kept the enrolled machines and their recovery kits.
 [Live handover](docs/homelab-scenarios.md#hand-the-live-counter-back-to-v1--proven) · [Historical restore](docs/homelab-scenarios.md#restore-the-historical-one-job-snapshot-on-v1--proven)
 
 Start with the [checkpoint](PROGRESS.homelab.md) for accepted releases,

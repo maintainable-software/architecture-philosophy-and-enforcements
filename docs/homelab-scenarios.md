@@ -13,6 +13,8 @@ tags:
 
 **All four planned persistent counter rehearsals passed on 2026-12-04.** They covered v2 promotion, recovery from partial activation, refusal of an incompatible rollback, and SQLite recovery from a scheduled backup after disk loss. The retained v1 release also passed three distinct drills. An isolated copy served two completed jobs. The live handover preserved a third job acknowledged on v2 and processed a fourth on v1. A separate historical restore served the single job present in the pre-migration snapshot while the enrolled counter served all four. The [homelab](DICTIONARY.md#homelab) also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
 
+After the drills, cleanup operation `run-fOZoC6MNaP` deleted the offline M6 replacement, the original v2 counter disk, the disk-loss rehearsal’s source disk, and the two parked v1 overlays. It also deleted 13 drill-only SQLite copies. A second operation, `run-AOoqFT1SKx`, removed 10 downloaded M6 fixture files after verifying them against their retained snapshot manifests. The backup repository still holds the source snapshots. The parking and restore receipts record the files as observed during verification. The cleanup inventory under `reports/retired-drill-cleanup-jAkxcI3F/` identifies the subsequently removed files. The enrolled disks, accepted releases, original pre-migration snapshot and workstation recovery kits remain available. [Current checkpoint](../PROGRESS.homelab.md#fresh-session)
+
 **Proven** means the stated observation was recorded in the environment identified in the row or section. **Pending** means the stated pass condition still needs to be observed. When a pending scenario passes, update its status with the tested revision, run ID, and evidence location. Keep private reports in operator state.
 
 ## Persistent counter rehearsals
@@ -120,7 +122,7 @@ Parking operation `run-fr6YV37beF` shut down the isolated guest. The verifier co
 
 The source and replacement reported the same root filesystem UUID from the installation image and presented the same enrolled SSH key. The independent readback distinguished the disks by their libvirt domain UUIDs, disk serials, host image inodes and guest ownership markers. It also checked the archived source was absent from the live and saved domain definitions. The outage clock began when the controller started fencing the source at 10:29:15 UTC. The separate post-reboot readback finished at 10:32:26 UTC.
 
-The independent evidence index is `reports/counter-recovery-816d5294/verification.json`. The final controller record is `operations/run-6ddxJgmKWn/counter-recovery.json`. The [checkpoint](../PROGRESS.homelab.md#fresh-session) locates the scheduled payload, source archive and accepted replacement in operator state.
+The independent evidence index is `reports/counter-recovery-816d5294/verification.json`. The final controller record is `operations/run-6ddxJgmKWn/counter-recovery.json`. The [checkpoint](../PROGRESS.homelab.md#fresh-session) locates the scheduled payload, source enrollment records and accepted replacement in operator state.
 
 ## Preparing the proven scenarios
 

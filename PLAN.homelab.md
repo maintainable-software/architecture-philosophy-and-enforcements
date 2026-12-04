@@ -467,7 +467,7 @@ held promotion during the drill.
 The first command block records the initial format-1 setup. At handback, the app
 disk retained the format-2 records under the writer fence. The release
 controller now owns the app. The [current checkpoint](PROGRESS.homelab.md)
-identifies the handback run, verified snapshot and archived M6 release record.
+identifies the handback run, verified snapshot and archived M6 release record. Cleanup run `run-fOZoC6MNaP` removed the offline M6 replacement disk after handback. The enrolled app disk still holds the fenced format-2 records.
 
 ```sh
 just m6-builder lab "$REVISION"
@@ -549,7 +549,7 @@ The [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) 
 
 | Scenario | Status and starting state |
 |---|---|
-| 1. Promote a qualified stateful release | **Proven.** The dedicated counter target accepted v2 on its original v1 disk. Keep that disk, both releases, their private repository and the verified pre-migration snapshot. |
+| 1. Promote a qualified stateful release | **Proven.** The dedicated counter target accepted v2 on its original v1 disk. The [live v1 handover](#authoritative-v1-handover) later replaced that disk. Both releases, their private repository and the verified pre-migration snapshot remain available. |
 | 2. Recover a partially activated release | **Proven.** On an independent disk, v1 remained accepted while v2 web served (2, 1) with its worker held. Reconciliation on the same boot completed job 2 once and accepted v2 at (2, 2). |
 | 3. Refuse an incompatible rollback | **Proven.** On scenario 1’s v2 disk, the controller refused retained v1 before switching either service. The same boot, profile and both processes continued serving schema 2 with jobs 1 and 2 complete. A [follow-up rehearsal](#returning-the-original-counter-to-v1) recovered those jobs on a separate v1 disk. |
 | 4. Recover SQLite after disk loss | **Proven.** An ordinary scheduled backup restored job 1 complete and job 2 pending on a verified blank disk. The worker finished job 2, and both jobs stayed complete after reboot. [Recovery evidence](docs/homelab-scenarios.md#4-recover-sqlite-after-disk-loss--proven) |
@@ -785,7 +785,7 @@ just release-status counter-recovery
 just smoke counter-recovery "$revision"
 ```
 
-The second restore starts both services, verifies that the pending job finishes and checks the same two IDs after reboot. It records snapshot age and time to usable service, then updates the accepted disk identity. Keep the replacement enrolled and the source offline under `$drill/original/`. They share the root filesystem UUID, trusted SSH identity and forwarded ports. Preserve `original-domain.xml` and `progress.json` in the drill directory, the snapshot payload and manifest, and `$kit/enrollment-<original-domain-UUID>/` with its private credentials, seed media and Nix GC root for the installer. The rehearsal leaves the timer disabled.
+The second restore starts both services, verifies that the pending job finishes and checks the same two IDs after reboot. It records snapshot age and time to usable service, then updates the accepted disk identity. During verification, keep the replacement enrolled and the source offline under `$drill/original/`. They share the root filesystem UUID, trusted SSH identity and forwarded ports. Cleanup later removed the completed drill’s offline source disk. Preserve `original-domain.xml` and `progress.json` in the drill directory, the snapshot payload and manifest, and `$kit/enrollment-<original-domain-UUID>/` with its private credentials, seed media and Nix GC root for the installer. The rehearsal leaves the timer disabled.
 
 After an interruption, inspect the [operation journal](#operator-commands) and `just recovery-status counter-recovery`. Reconcile any unresolved journal entry against the live domain and disk. Retry with the same release and snapshot. Use `--hold` to stop at the fenced inspection. From `starting-services` or `reboot-requested`, resume without it. After acceptance, replaying the same restore verifies the saved report and runs read-only smoke. To repeat the entire rehearsal while preserving this enrollment, use an independent lab with a free `counter-recovery` domain name and a fresh private target directory.
 
@@ -793,7 +793,7 @@ After an interruption, inspect the [operation journal](#operator-commands) and `
 
 The retained v1 release (`5bacbe53`) requires schema 1. During scenario 3, the original disk held SQLite schema 2. Selecting an older NixOS generation alone cannot convert that database. The counter controller observed the incompatible formats and refused the switch. [Scenario 3 evidence](docs/homelab-scenarios.md#3-refuse-an-incompatible-rollback--proven)
 
-**Separate-disk recovery passed on 2026-12-04.** V1 served both completed jobs at (2,2) while the original v2 disk remained authoritative. That two-job rehearsal disk is parked. The later [live handover](#authoritative-v1-handover) made a separate replacement disk authoritative. [Observed releases, disks and evidence](docs/homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
+**Separate-disk recovery passed on 2026-12-04.** V1 served both completed jobs at (2,2) while the original v2 disk remained authoritative. The operator parked the two-job rehearsal disk after verification and later deleted its overlay. The later [live handover](#authoritative-v1-handover) made a separate replacement disk authoritative. [Observed releases, disks and evidence](docs/homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
 
 | Desired result | Procedure and status |
 |---|---|
@@ -801,7 +801,7 @@ The retained v1 release (`5bacbe53`) requires schema 1. During scenario 3, the o
 | **Inspect an isolated v1 copy of the two acknowledged jobs** | The rehearsal below recovered both completed IDs on its own disk while v2 continued serving. |
 | **Hand the enrolled endpoint back to v1 with current data** | The [live handover](#authoritative-v1-handover) transferred all three jobs present at the final v2 fence. V1 then accepted job 4, which survived reboot. |
 
-**Repeat the two-job rehearsal in a separately prepared lab.** The commands below require an independently enrolled `counter` at accepted v2 with exactly jobs 1 and 2 complete, a retained v1 acceptance, its Nix outputs and a verified pre-migration snapshot. The current enrolled counter serves four jobs on v1, and its archived v2 disk contains three. Use a separate libvirt session or workstation and private operator state to recreate the two-job starting condition. Startup requires 5632 MiB available RAM and 20 GiB free under the allocation directory. The workstation journals the rehearsal and parking as separate operations.
+**Repeat the two-job rehearsal in a separately prepared lab.** The commands below require an independently enrolled `counter` at accepted v2 with exactly jobs 1 and 2 complete, a retained v1 acceptance, its Nix outputs and a verified pre-migration snapshot. The current enrolled counter serves four jobs on v1. Its retired v2 disk held three completed jobs at cutover. Use a separate libvirt session or workstation and private operator state to recreate the two-job starting condition. Startup requires 5632 MiB available RAM and 20 GiB free under the allocation directory. The workstation journals the rehearsal and parking as separate operations.
 
 ```sh
 bash scripts/homelab-operation.sh status
@@ -833,7 +833,7 @@ just counter-v1-rehearse "$id" --park
 jq '{domain_absent, disk_retained, disk: .disk.disk_serial}' "$(jq -er .evidence "$drill/parked.json")"
 ```
 
-Keep the rehearsal directory and its referenced journal files together. `source.json` identifies the v2 export and v1 schema reference, `payload.json` identifies the converted database, and `v1-fenced.json` points to the copy read back before the services started. Parking checks that the transient domain has disappeared and verifies the retained overlay at `v1-guest/assets/system.qcow2` and its `v1-guest/runner-image` backing image. Use a fresh ID for a new rehearsal after parking.
+While verifying a new run, keep its rehearsal directory and referenced journal files together. `source.json` identifies the v2 export and v1 schema reference, `payload.json` identifies the converted database, and `v1-fenced.json` points to the copy read back before the services started. Parking checks that the transient domain has disappeared and verifies the retained overlay at `v1-guest/assets/system.qcow2` and its `v1-guest/runner-image` backing image. Use a fresh ID for a new rehearsal after parking.
 
 **After interruption**, inspect the journal for a running operation. Once the lock is free, run `just release-status counter` and compare the original boot, services and rows with the saved source observations. Check the rehearsal receipts and the live domain named in `v1-guest/owner.json` if allocated. [Reconcile an unresolved journal entry](#operator-commands) against those observations. For an incomplete operation, retry the same command with the same ID. The controller revalidates the original source and captured files before reusing a recovery allocation.
 
@@ -853,7 +853,7 @@ just release-status counter | jq '{status, hold, accepted: .accepted.artifact.re
 just smoke counter 5bacbe5386ec24f7e80bf22448fab12d7571ab94
 ```
 
-Keep the private `handover.py`, its `progress.json`, the converted database, the referenced journal directories, and the archived v2 enrollment under `$handover/original/`. The saved `original-domain.xml` refers to the historical enrollment path, which now holds the live v1 disk. The source and replacement share their enrolled SSH key and forwarded port. Keep the source detached and its systemd masks in place. The independent recovery kit is under `recovery/counter/` in operator state.
+The private `handover.py`, its `progress.json` and the referenced journal records document the cutover. The saved `original-domain.xml` names the former enrollment path, now occupied by the live v1 disk. The source disk under `$handover/original/` was deleted after verification. The enrolled v1 disk, its release records and the independent kit under `recovery/counter/` remain available.
 
 ##### Restore the historical one-job snapshot
 
@@ -877,4 +877,4 @@ jq '{domain_absent: .park.domain_absent, disk_retained: .park.disk_retained, dis
   "$(jq -er .evidence "$drill/parked.json")"
 ```
 
-Run `run-fr6YV37beF` parked rehearsal `history-01` and verified that its transient domain disappeared and its identified disk remained. Keep the allocation under `counter/v1-historical-rehearsals/history-01/`, including its overlay, installer backing image root, SSH identity and receipts. Preserve the private restore driver, the historical snapshot and both operation directories referenced by the receipts.
+Run `run-fr6YV37beF` verified that parking `history-01` removed its transient domain and retained its overlay. Cleanup subsequently removed the overlay. To reproduce the historical state, use the retained private restore driver, original snapshot and a fresh rehearsal ID as shown above. The original receipts and cleanup inventory are indexed in the [checkpoint](PROGRESS.homelab.md).
