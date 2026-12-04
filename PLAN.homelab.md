@@ -8,7 +8,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Persistent GitLab deployment passed on 2026-12-03.** The workstation installed the GitLab HTTP fixture on its own test VM at `bd2e8fd0`. [GitLab job #516838](https://gitlab.interactive-pioneers.com/jgsalomon/test-project/-/jobs/516838) rehearsed the upgrade to `9917d03c` and confirmed disposable cleanup. The operator then promoted that exact commit to the same persistent disk. Independent pinned HTTPS returned 200 and the full new SHA. The [checkpoint](PROGRESS.homelab.md) records the release evidence. Use the [deployment runbook](#persistent-gitlab-http-deployment) for a subsequent release.
 
-[Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run)
+[Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Counter app](#counter-app)
 
 ## Starting conditions
 
@@ -535,4 +535,38 @@ After startup, compare both guests with the pre-shutdown observations. Each must
 
 ## After infrastructure acceptance
 
-Only after this gate passes, decide whether to build a tiny application with a frontend, backend, database and worker as a separate end-to-end integration exercise. Choose its stack, data model and application-specific checks in that later decision. It would test things fixtures cannot establish, such as a browser-to-worker transaction and migration compatibility on a real database. Completing the infrastructure plan does not start that project.
+### Counter app
+
+The [one-button counter app](counter-app/) exercises a browser action through a Python HTTP server, a SQLite database and a separate Python worker. Release v2 renames the job completion column from `done` to `completed`. Both releases have the same browser behavior, so the upgrade can test the database change against values saved by v1.
+
+The page displays two counts from the database, **Accepted** and **Completed**, both initially zero. Showing both lets the user see when a click has been saved and when its background work has finished.
+
+1. The **Increment** button sends only the intent to add one. The backend increments Accepted in the database, so two browsers clicking from the same displayed value each contribute one.
+2. In the same transaction as the Accepted increment, the backend saves one pending job for that click. It acknowledges the request as soon as the transaction commits. A successful response therefore means the work is saved even if the worker is offline.
+3. A separate worker takes the job. Its script waits five seconds, then issues an intent to increment Completed. The delay makes the pending work visible with a single click. Applying that increment and marking the job complete in one transaction keeps the count and job record in agreement.
+
+#### Acceptance tests
+
+Run these checks during disposable qualification. Pairs below are in the order (Accepted, Completed).
+
+| Scenario | Evidence required to pass |
+|---|---|
+| One click reaches the worker | Starting at (0, 0), click once. The request returns (1, 0) while the job is pending. The page then shows (1, 1) without another click. Wait for that result with a bounded timeout to allow for scheduling after the five-second delay. Reload the page and verify (1, 1) again. |
+| Two clicks while the worker is offline | Stop the worker and open two browser sessions at (0, 0). Click once in each concurrently. Both requests succeed and the page shows (2, 0). Start the worker and observe (2, 2). This checks that concurrent increments accumulate and that work accepted during downtime survives. |
+| Upgrade with existing data | On v1, click once and wait for (1, 1). Deploy v2 on the same database, apply its real schema migration and verify the page still reads (1, 1). Click again and observe (2, 1), then (2, 2). The old counts survive the migration and both write paths work on the new schema. |
+
+On the persistent target, use the [read-only smoke check](#workload-contract-and-test-fixtures) to verify the serving revision and read both counts. This checks the deployed app and its database connection without adding a user action to the counters.
+
+#### Run the counter
+
+From the repository root, run `nix run .#counter -- serve` in one terminal and `nix run .#counter -- worker` in another. Open <http://127.0.0.1:8080/>. Both processes use `${XDG_STATE_HOME:-$HOME/.local/state}/homelab-counter/counter.sqlite3`. To use another database, set `COUNTER_DATABASE` to the same file for both processes. The server accepts `COUNTER_HOST` and `COUNTER_PORT`.
+
+The browser acceptance check runs both immutable packages in a disposable build sandbox. The smoke command compares the serving package with its exact Nix store path.
+
+```sh
+nix build --no-link -L .#checks.x86_64-linux.counter
+counter_release=$(nix build --no-link --print-out-paths .#counter-v2)
+"$counter_release/bin/counter" smoke http://127.0.0.1:8080 "$counter_release"
+```
+
+For a NixOS host, import the flake's `nixosModules.counter` and set `services.homelab-counter.enable = true`. The [module](counter-app/module.nix) runs `counter-web.service` and `counter-worker.service` against `/var/lib/homelab-counter/counter.sqlite3`. To rehearse the upgrade, select `packages.x86_64-linux.counter-v1` for `services.homelab-counter.package`, save a click, then switch to `counter-v2` on the same host. The v1 package refuses to start against an already migrated database.

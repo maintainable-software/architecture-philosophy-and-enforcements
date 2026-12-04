@@ -25,6 +25,8 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+      counterV1 = pkgs.callPackage ./counter-app/package.nix { schema = 1; };
+      counterV2 = pkgs.callPackage ./counter-app/package.nix { schema = 2; };
       # Public inputs stay lazy so enrollment is unnecessary for the shell,
       # diagnostics, firmware, storage probe or standalone nested KVM check.
       enrollment = builtins.fromJSON (builtins.readFile ./infra/targets/lab/enrollment/identity.json);
@@ -65,6 +67,8 @@
       };
     in
     {
+      nixosModules.counter = import ./counter-app/module.nix;
+
       nixosConfigurations = {
         inherit builder lab;
         lab-installer = installer;
@@ -80,9 +84,24 @@
       };
       lib.mkOSRunner = mkOSRunner;
 
-      checks.${system}.nested-kvm = import ./infra/tests/nested-kvm.nix { inherit pkgs; };
+      checks.${system} = {
+        nested-kvm = import ./infra/tests/nested-kvm.nix { inherit pkgs; };
+        counter = pkgs.runCommand "homelab-counter-acceptance" {
+          nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.playwright ])) ];
+        } ''
+          set -o pipefail
+          export HOME="$TMPDIR/home"
+          mkdir -p "$HOME"
+          python3 ${./counter-app/acceptance.py} \
+            --v1 ${counterV1}/bin/counter --v2 ${counterV2}/bin/counter \
+            --chromium ${pkgs.chromium}/bin/chromium | tee "$out"
+        '';
+      };
 
       packages.${system} = {
+        counter = counterV2;
+        counter-v1 = counterV1;
+        counter-v2 = counterV2;
         storage-probe = import ./infra/lab/storage-probe.nix { inherit pkgs; };
         lab-installer = installer.config.system.build.isoImage;
         # Use the matching split flash pair under FV/. A domain owns a mutable
