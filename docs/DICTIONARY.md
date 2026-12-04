@@ -86,8 +86,9 @@ navigation or runtime orchestration. The registry calls this module role
 The persistent virtual machine that receives an operating system from the
 [builder](#builder). Its hostname is `app.lab.test`. It boots from its own
 disk and keeps its identity and data across OS updates. The [homelab](#homelab)
-uses this server to test releases with HTTP and headless fixtures. Whether to
-build a reference application is a separate decision.
+uses this server to test releases with HTTP and headless fixtures. The
+[counter rehearsals](homelab-scenarios.md#persistent-counter-rehearsals)
+call for a separate persistent VM.
 
 ### Application Shell
 
@@ -293,6 +294,15 @@ changed the kernel setting `vm.swappiness` from 10 to 20. Reading that value aft
 confirmed the new configuration was in effect. Reading a marker written
 under generation A showed that data on the original disk survived the update.
 
+### Promotion
+
+The controller's decision and actions to take a qualified
+[release revision](#release-revision) live on a persistent target. It rechecks
+the current tip, baseline, and evidence, records the release tag, activates the
+tested output, and advances the accepted release after live smoke passes.
+For example, the GitLab operator supplies the passing job ID and exact commit
+to `just gitlab-deploy`.
+
 ### Provisioning
 
 Installing the first OS on the enrolled [lab target](#lab-target). Once
@@ -300,6 +310,14 @@ the installer identity and blank disk have been verified, the builder
 installs the chosen system. The workstation then boots the server from that
 disk and the builder verifies its permanent identity. Subsequent OS changes
 on the installed disk use [deployment](#deployment).
+
+### Qualification
+
+Testing an exact candidate in a [disposable guest](#disposable-guest) and
+recording the results against its inputs. When an [accepted baseline](#accepted-baseline)
+exists, the run rehearses the upgrade on the same guest disk. A passing report
+includes the required checks and confirmed cleanup. The controller checks that
+the evidence still applies before [promotion](#promotion).
 
 ### Reconciliation
 

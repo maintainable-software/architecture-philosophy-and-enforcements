@@ -24,6 +24,12 @@ Start here to discover global documentation.
   **Read when:** The task depends on repository terminology, term consistency, ambiguous repository language, or docs changes that may introduce, rename, redefine, or remove important terms.
   **Tags:** docs, dictionary, terminology, glossary, repository-language
 
+## Homelab
+
+- [Homelab Infrastructure Scenario Catalog](homelab-scenarios.md) — Preparation, pass conditions, and evidence for homelab infrastructure tests and persistent counter rehearsals.
+  **Read when:** Checking which homelab capabilities have been proven, preparing a repeat, or planning a persistent counter rehearsal.
+  **Tags:** homelab, infrastructure, acceptance, recovery
+
 ## Areas
 
 - [Architecture](architecture/index.md) — Conceptual source organization, explicit dependency boundaries, JavaScript and TypeScript conventions, test writing, and ESLint enforcement.

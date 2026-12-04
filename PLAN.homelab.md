@@ -8,7 +8,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Persistent GitLab deployment passed on 2026-12-03.** The workstation installed the GitLab HTTP fixture on its own test VM at `bd2e8fd0`. [GitLab job #516838](https://gitlab.interactive-pioneers.com/jgsalomon/test-project/-/jobs/516838) rehearsed the upgrade to `9917d03c` and confirmed disposable cleanup. The operator then promoted that exact commit to the same persistent disk. Independent pinned HTTPS returned 200 and the full new SHA. The [checkpoint](PROGRESS.homelab.md) records the release evidence. Use the [deployment runbook](#persistent-gitlab-http-deployment) for a subsequent release.
 
-[Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Counter app](#counter-app)
+[Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Pending infrastructure scenarios](#prove-the-pending-infrastructure-scenarios) · [Counter app](#counter-app)
 
 ## Starting conditions
 
@@ -535,6 +535,17 @@ After startup, compare both guests with the pre-shutdown observations. Each must
 
 ## After infrastructure acceptance
 
+### Prove the pending infrastructure scenarios
+
+Run every scenario marked **Pending** in the [Homelab Infrastructure Scenario Catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals). Use the dedicated persistent counter VM for these four rehearsals.
+
+1. Promote a qualified stateful release.
+2. Recover a partially activated release.
+3. Refuse an incompatible rollback.
+4. Recover SQLite after disk loss.
+
+**Pass condition.** Each rehearsal must meet its catalog entry’s pass condition. Mark it **Proven** only after observing that outcome, and record the tested revision, run ID, and evidence location in the catalog. Update the [implementation checkpoint](PROGRESS.homelab.md) as each result is verified. This milestone is complete when all four entries have recorded passing evidence.
+
 ### Counter app
 
 The [one-button counter app](counter-app/) exercises a browser action through a Python HTTP server, a SQLite database and a separate Python worker. Release v2 renames the job completion column from `done` to `completed`. Both releases have the same browser behavior, so the upgrade can test the database change against values saved by v1.
@@ -570,3 +581,42 @@ counter_release=$(nix build --no-link --print-out-paths .#counter-v2)
 ```
 
 For a NixOS host, import the flake's `nixosModules.counter` and set `services.homelab-counter.enable = true`. The [module](counter-app/module.nix) runs `counter-web.service` and `counter-worker.service` against `/var/lib/homelab-counter/counter.sqlite3`. To rehearse the upgrade, select `packages.x86_64-linux.counter-v1` for `services.homelab-counter.package`, save a click, then switch to `counter-v2` on the same host. The v1 package refuses to start against an already migrated database.
+
+#### Promote a persistent counter release
+
+The workstation owns the counter VM and a private bare release repository at
+`nixos-homelab/counter/source.git` under the operator state directory.
+A release commit selects its packaged version in `infra/targets/counter/schema`
+with a single line containing `1` or `2`. Both release commits use the reviewed
+`counter-app/`, `flake.nix`, and `flake.lock` from the controller checkout.
+Keep the release repository with the accepted target for the recovery rehearsals.
+The VM has its own SSH identity and boots from a private writable overlay.
+
+Inside `nix develop`, qualify the current private main tip and use its run ID
+to promote it. The initial promotion seeds v1 through the HTTP increment action
+and records the completed job. Once v1 is accepted, advance the private main
+ref to the exact v2 commit and repeat with a new run ID.
+
+```sh
+counter_state="${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab/counter"
+revision=$(git -C "$counter_state/source.git" rev-parse refs/heads/main)
+just qualify counter "$revision" "$RUN_ID"
+just promote counter "$revision" "$RUN_ID"
+just smoke counter "$revision"
+just release-status counter
+```
+
+Qualification records the package and system closures, the repository and browser
+checks, and the disposable VM results in `counter/qualifications/RUN_ID/report.json`.
+For v2 it installs v1 on a separate disposable disk, seeds one completed job,
+and boots v2 on that disk. Promotion verifies the same Nix outputs, fences both
+persistent v1 writers and saves a verified SQLite snapshot in the original
+promotion's journal directory before migration. The controller checks the web
+and worker processes separately and reads the job back before recording acceptance
+in `counter/releases/counter/state.json`.
+
+After an interruption, inspect the workstation journal, `just release-status counter`,
+and the saved release, disk and snapshot identities. Reconcile the journal using
+the [operator procedure](#operator-commands). Use `just counter-cleanup "$RUN_ID"`
+to reclaim an interrupted disposable run or `just release-reconcile counter` to
+continue its pending persistent promotion.

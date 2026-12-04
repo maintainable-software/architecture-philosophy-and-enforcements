@@ -12,7 +12,8 @@ tags:
 # Docs Overview
 
 This repository documents an architecture template for JavaScript and TypeScript
-projects and the workflow for maintaining its documentation.
+projects, the workflow for maintaining its documentation, and the scenarios used
+to verify the [homelab](DICTIONARY.md#homelab).
 
 The architecture area explains how to map concepts to workspaces and modules,
 declare permitted dependencies, and enforce them with ESLint. Start with the
@@ -22,7 +23,8 @@ The process area explains how to find relevant docs, resolve missing context,
 and keep documentation aligned with the repository. Start with the
 [process overview](process/README.md).
 
-Together these areas form the [OKF v0.2 bundle](DICTIONARY.md#okf-bundle).
+These areas and the [homelab scenario catalog](homelab-scenarios.md) belong to
+the [OKF v0.2 bundle](DICTIONARY.md#okf-bundle).
 The [root index](index.md) leads to shared resources and the area indexes.
 Descriptions, reading conditions, and tags let readers select a topic before
 opening it. Concept frontmatter supplies the descriptions and tags used in
