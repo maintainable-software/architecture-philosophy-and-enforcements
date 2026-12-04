@@ -61,6 +61,10 @@ cleanup run_id:
 counter-cleanup run_id target="counter":
     @bash scripts/homelab-release-command.sh cleanup "$2" "$1"
 
+# Recover the original counter's v2 jobs on an isolated v1 disk, or park that disk.
+counter-v1-rehearse rehearsal_id *args:
+    @bash scripts/homelab-operation.sh run counter-v1-rehearsal "Retained v1 counter rehearsal $*" python3 -B scripts/homelab_counter_v1_rehearsal.py "$@"
+
 # Pause the independent recovery target's worker and record the acknowledged, pending job.
 counter-recovery-seed:
     @bash scripts/homelab-operation.sh run counter-recovery-seed "Record the accepted v1 counter-recovery disk and its pending second job" python3 -B scripts/homelab_counter_recovery_seed.py
