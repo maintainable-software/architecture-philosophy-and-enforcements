@@ -160,7 +160,7 @@ Validate the messages that enter main history, including the final subject when 
 
 ## Operator commands
 
-Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The enrolled app's OS build and deployment recipes dispatch to the builder. The GitLab project runner requests [disposable HTTP qualification](#disposable-qualification). A workstation operator can [deploy the qualified commit to the GitLab test target](#persistent-gitlab-http-deployment). The workstation also qualifies, promotes and observes releases on the [dedicated counter target](#promote-a-persistent-counter-release).
+Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The enrolled app's OS build and deployment recipes dispatch to the builder. The GitLab project runner requests [disposable HTTP qualification](#disposable-qualification). A workstation operator can [deploy the qualified commit to the GitLab test target](#persistent-gitlab-http-deployment). The workstation also qualifies, promotes and observes releases on the [two persistent counter targets](#promote-a-persistent-counter-release).
 
 The current OS-only builder entrypoints are `just builder-release lab REV` and
 `just test-infra REV`. Both use the enrolled operator credential and existing
@@ -189,7 +189,7 @@ When implementing a command that changes persistent lab state, have its workstat
 
 After an interruption, inspect the run ID, intent and local lock. A held lock indicates local work may still be running. Check for remote jobs even after the local lock is free. Inspect the enrolled disk, the target's system profile and `/run/current-system`, or the Restic snapshot, as the operation requires. If the requested effect is already present, finish the outstanding checks and record `bash scripts/homelab-operation.sh reconcile RUN_ID verified OBSERVATION`. If work stopped partway, first establish a known stable state and record it with `incomplete` in place of `verified`. The next operation can then perform the remaining work. While the outcome is uncertain, keep the run open. Rehearse supervisor loss and recovery with `bash scripts/test-homelab-operation.sh`, which uses isolated temporary state.
 
-The table describes the enrolled lab. The [counter runbook](#promote-a-persistent-counter-release) lists the commands implemented for `counter`.
+The table describes the enrolled lab. The [counter runbook](#promote-a-persistent-counter-release) lists the commands implemented for `counter` and `counter-partial`.
 
 | Command contract | Behavior |
 |---|---|
@@ -573,7 +573,7 @@ Run these checks during disposable qualification. Pairs below are in the order (
 | Two clicks while the worker is offline | Stop the worker and open two browser sessions at (0, 0). Click once in each concurrently. Both requests succeed and the page shows (2, 0). Start the worker and observe (2, 2). This checks that concurrent increments accumulate and that work accepted during downtime survives. |
 | Upgrade with existing data | On v1, click once and wait for (1, 1). Deploy v2 on the same database, apply its real schema migration and verify the page still reads (1, 1). Click again and observe (2, 1), then (2, 2). The old counts survive the migration and both write paths work on the new schema. |
 
-For the persistent VM, `just smoke counter "$accepted"` verifies both running service packages, the booted system and the database through the enrolled SSH connection. Its two HTTP reads and independent SQLite read leave the counters untouched. See the [release runbook](#promote-a-persistent-counter-release).
+On either settled counter target, `just smoke "$target" "$accepted"` verifies both running service packages, the booted system and the database through the enrolled SSH connection. Its two HTTP reads and independent SQLite read leave the counters untouched. See the [release runbook](#promote-a-persistent-counter-release).
 
 #### Run the counter
 
@@ -591,18 +591,35 @@ For a NixOS host, import the flake's `nixosModules.counter` and set `services.ho
 
 #### Promote a persistent counter release
 
-**Inspect the existing target.** Run these commands on the operator workstation in `nix develop`. Status reports the accepted record, pending operation, hold and observed boot. With a settled release, take the smoke revision from its accepted record. The private source repository’s `main` may already have moved to another candidate.
+**Inspect the enrolled targets in a fresh session.** Open `nix develop` on the operator workstation. Read the [checkpoint](PROGRESS.homelab.md#fresh-session), then compare the journal and both target records with the running VMs.
 
 ```sh
 lab_state="${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab"
-counter_state="$lab_state/counter"
+git status --short --branch
 bash scripts/homelab-operation.sh status
-just release-status counter
-accepted=$(jq -er '.accepted.artifact.revision' "$counter_state/releases/counter/state.json")
-just smoke counter "$accepted"
+virsh --readonly -c qemu:///session list --all
+for enrolled in counter counter-partial; do
+  just release-status "$enrolled" | jq --arg target "$enrolled" '{
+    target: $target, status, phase: .pending.phase, hold,
+    accepted: .accepted.artifact.revision, live: .live.revision,
+    disk: .live.disk_serial, boot: .live.boot_id,
+    counts: (.serving.observed.database.counts // .partial.database.counts)
+  }'
+done
 ```
 
-The original `counter` target retains scenario 1’s accepted v2 release for scenario 3. Use `counter-partial` for scenario 2. Selecting it changes the libvirt domain, ownership checks, private repository, qualification records and release state. Both targets use the same reviewed counter packages and `infra/targets/counter/schema` selector.
+At the last verified handoff, both targets were `ready`. The original `counter` retained scenario 1’s v2 disk at (1, 1) for scenario 3. The independent `counter-partial` disk retained scenario 2’s reconciled v2 at (2, 2). A `worker-held` target exposes fresh web, worker and SQLite observations under `.partial` in release status. [Verified handoff](PROGRESS.homelab.md)
+
+For a separate smoke check on a settled target, select its name and use the accepted full SHA. Its private `main` may already point to another candidate.
+
+```sh
+target=counter
+counter_state="$lab_state/$target"
+accepted=$(jq -er 'select(.pending == null and .hold == null) | .accepted.artifact.revision' \
+  "$counter_state/releases/$target/state.json") && just smoke "$target" "$accepted"
+```
+
+Each name selects its own libvirt domain, ownership checks, source repository, qualification records and release history. Both use the same counter packages and `infra/targets/counter/schema` selector. The controller admits an initial v1 followed by an upgrade to v2. Both enrolled targets have finished that sequence. The preparation and promotion examples below describe a fresh allocation. The `rollback-previous`, `backup` and `restore` recipes accept only the enrolled `lab` target. Counter rollback and scheduled SQLite backup and restore remain work for scenarios 3 and 4.
 
 **Prepare a fresh source repository.** The example below creates a new `counter-partial` history from the current committed controller checkout. An existing target keeps its repository. Inspect the journal, state directory and `virsh --readonly -c qemu:///session list --all` before starting. Each VM uses pinned SSH, 2 vCPUs and 3584 MiB RAM. Its startup preflight requires at least 5632 MiB available RAM and 20 GiB free under the allocation directory. Qualification also needs Nix build inputs, npm packages and the Trivy advisory database.
 
@@ -672,18 +689,40 @@ just promote "$target" "$v2" "$v2_run"
 # On counter-partial, inspect and reconcile the hold below. On counter, smoke v2 now.
 ```
 
-**Observe and finish scenario 2.** On `counter-partial`, v2 promotion returns `held` after the web service has migrated SQLite and answered two read-only requests. The v1 release remains accepted. The controller records one completed job and a second pending job before migration, then compares the same IDs and counts on the v2 boot. Inspect the release state and the evidence file reported by promotion before allowing the worker to start.
+**Observe and finish scenario 2.** On `counter-partial`, v2 promotion returns `held` after the web service has migrated SQLite and answered two read-only requests. The workstation journal records that observed hold as `verified`. V1 remains the accepted release. In Bash inside `nix develop`, inspect the live worker state, boot, job IDs and schema cookie, then compare them with the retained observations.
 
 ```sh
-just release-status counter-partial | jq '{status, accepted: .accepted.artifact.revision, live: .live.revision, worker: .partial.worker, database: .partial.database}'
-just release-reconcile counter-partial
-just smoke counter-partial "$v2"
+status=$(just release-status counter-partial)
+jq '{status, phase: .pending.phase, accepted: .accepted.artifact.revision, live: .live.revision,
+     disk: .live.disk_serial, boot: .live.boot_id, web: .partial.web, worker: .partial.worker,
+     database: .partial.database, cookie: .partial.schema_cookie}' <<<"$status"
+proof=$(jq -er 'select(.pending.phase == "worker-held") | .pending.partial.evidence' <<<"$status")
+jq '{accepted, candidate: .candidate.revision, before: .seeded_v1.database,
+     migrated: .observed.database, snapshot: .snapshot}' "$proof"
+```
+
+In the recorded hold, the v2 web package served (2, 1), the worker had PID 0, and the same two job IDs survived the migration. Once those checks agree, reconcile that candidate and smoke its full SHA.
+
+```sh
+v2=$(jq -er 'select(.pending.phase == "worker-held") | .pending.artifact.revision' <<<"$status") &&
+  just release-reconcile counter-partial && just smoke counter-partial "$v2"
 ```
 
 Qualification runs the repository suite in a disposable guest, executes the packaged Chromium suite in the Nix sandbox and records the scanner results. Both versions need a fresh install. V2 additionally upgrades a separate disk independently seeded with v1 and one completed job. For `counter-partial`, that disposable upgrade queues a second job while the worker is held, verifies the web-only v2 boot, then resumes the worker and checks both original job IDs. The report at `$counter_state/qualifications/QUALIFICATION_ID/report.json` must identify the exact tested outputs and confirm removal of each guest and disk. A changed baseline or changed controller inputs require a fresh qualification ID.
 
 Promotion verifies the retained system and package NAR hashes and creates the immutable `release/TARGET/FULL_SHA` tag. Before the v2 migration, the controller sets the [writer fence](docs/DICTIONARY.md#writer-fence), stops both v1 services, and verifies that the external SQLite backup contains the original completed job. It verifies the original disk, the booted system and the package used by both running processes. It advances acceptance only after two HTTP reads agree with the SQLite counts and a separate query confirms the expected schema and job IDs. The original promotion’s journal directory holds `pre-migration.sqlite3`. The release history in `$counter_state/releases/$target/state.json` links to `operations/run-…/counter-acceptance.json`. Each acceptance records the qualification ID and report hash. The controller binds the bare repository to its path, device and inode. Preserve that repository, the retained outputs in `$counter_state/artifacts/`, the enrolled disk and SSH credentials in `$counter_state/persistent/`, and the private qualification, release and journal records.
 
-**Recover an interrupted operation.** Inspect the workstation journal, `just release-status "$target"` and the corresponding private records. Follow the [journal reconciliation procedure](#operator-commands) before starting a new mutating command. For an interrupted disposable run, `just counter-cleanup "$qualification_id" "$target"` verifies teardown for that target and run. Use a new qualification ID after an incomplete or failed run.
+**Recover an interrupted operation.** Select `target=counter` or `target=counter-partial` for the affected disk. Inspect the workstation journal and `just release-status "$target"`. If the journal shows `started` or `needs-reconciliation`, establish the live outcome and follow the [journal reconciliation procedure](#operator-commands) first. Journal reconciliation records what happened. Release reconciliation continues the recorded deployment.
 
-For a pending persistent promotion, `just release-reconcile "$target"` uses the recorded candidate, report and phase. If boot selection was interrupted on the original boot, the controller verifies the disk and boot, confirms that the profile selects the original or candidate system, checks that no shutdown or switch is in progress, and rechecks the current main tip and release tag before retrying. For v2 it also checks the fenced database against the retained snapshot. If the exact candidate has booted, it verifies the running services and rows on that boot. A missing worker or conflicting identity leaves the previous acceptance in place. Scenario 2 also verified this hold and recovery on the live `counter-partial` target. [Observed release, jobs and evidence](docs/homelab-scenarios.md#2-recover-a-partially-activated-release--proven)
+For a disposable qualification, `just counter-cleanup "$qualification_id" "$target"` verifies teardown of that target’s recorded disposable allocations. Omitting the target selects `counter`. A successful qualification ID can be reused with matching inputs. After an incomplete or failed qualification, use a fresh ID. For a persistent promotion, read `.pending.phase` and `.hold.reason`. The state file is `$lab_state/$target/releases/$target/state.json`.
+
+| Recorded promotion phase | What the next controller operation verifies or completes |
+|---|---|
+| `prepared` | Check the qualification, current tip and immutable tag, identify the persistent disk and transfer the qualified outputs. |
+| `preparing-pending-job` | On `counter-partial`, hold the v1 worker and record the original completed ID and the second pending ID. A retry reads the saved jobs before deciding whether another HTTP request is needed. |
+| `ready-for-snapshot` | Fence both v1 writers and verify the external schema-1 SQLite file against the expected rows. Retain the snapshot in the original promotion directory. |
+| `ready-to-activate` · `activation-requested` | Check the original boot before issuing the switch. If the request was recorded but the guest is still on its original boot, only explicit release reconciliation can reissue it. It checks the disk, boot, profile, idle boot manager, main tip, tag and, for v2, the fenced data against the snapshot. If the candidate already booted, the controller checks it on the original disk. |
+| `worker-held` | The first observation of web-only v2 persists the partial evidence and returns `held`, even if that observation occurred during reconciliation. Inspect it, then use `just release-reconcile counter-partial` to recheck the candidate, tag, snapshot, observed boot, job IDs and schema before releasing the worker. |
+| `resuming-worker` | The controller recorded its intent to start the worker. After an interruption it can resume on the recorded boot whether job 2 is still pending or already complete. Final acceptance requires both qualified services, the same two IDs complete at (2, 2) and the original v2 schema cookie. |
+
+During a pending promotion, replaying `just promote "$target" "$revision" "$qualification_id"` requires the recorded SHA and qualification ID. During `worker-held`, that replay returns `held` and leaves the worker stopped. If the guest reboots after `worker-held` is recorded, reconciliation refuses the changed boot ID. Compare the live identity and database with the retained evidence before deciding how to recover. After acceptance, replaying the same promotion at the current main tip runs read-only smoke and returns `already-accepted`. The acceptance file in the reconciliation run links to the hashed partial observation in the original promotion run. [Observed release, jobs and evidence](docs/homelab-scenarios.md#2-recover-a-partially-activated-release--proven)

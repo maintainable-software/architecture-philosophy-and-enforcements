@@ -40,9 +40,9 @@ Under the operator's `nixos-homelab/` state directory, `counter/qualifications/<
 ### 2. Recover a partially activated release — Proven
 
 - **What it proves.** A healthy web endpoint cannot cause the controller to accept an incomplete two-service deployment. After interruption the controller can determine which parts actually switched and finish safely.
-- **Prepare the app.** Use an independently initialized v1 counter disk. Complete one click, stop the worker, accept one more click, and record `(2,1)` and the pending job ID.
-- **Prepare the infrastructure.** Qualify v2. Arrange a controlled interruption after the database migrates and v2 web answers but before the v2 worker starts. Retain the operation record. Read the actual schema, running service packages, pending job, and last accepted release before retrying.
-- **Run the rehearsal.** Qualify and promote on `counter-partial`. Its v2 promotion records the pending v1 job and stops with the v2 worker held. Inspect the reported evidence and `just release-status counter-partial`, then use `just release-reconcile counter-partial` to resume the same release. [Counter release runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
+- **Prepare the app.** Qualify and promote v1 on the independently initialized `counter-partial` disk. V1 promotion submits the first click and waits for completion. Leave both services running with that single completed job at `(1,1)`. The v2 promotion checks this baseline before it sets the [worker hold](DICTIONARY.md#worker-hold), submits the second click and records the pending job ID at `(2,1)`. Manually stopping the worker or submitting the second click early fails the baseline check.
+- **Qualify and promote v2.** Qualification exercises the interrupted upgrade on a disposable disk. On the persistent disk, promotion takes the fenced v1 snapshot, boots v2 and records the [promotion hold](DICTIONARY.md#promotion-hold) when v2 web answers with its worker inactive. The promotion command exits successfully after recording this planned interruption. Its journal record is `verified` while the release status is `held` and v1 remains accepted.
+- **Inspect and reconcile.** Run `just release-status counter-partial` at the hold. Check the accepted revision, candidate boot, web package, worker PID and job rows against the saved partial-activation evidence. Then run `just release-reconcile counter-partial` to start the worker on that same boot. [Counter release runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 - **Pass when** the controller holds the release with v1 still recorded as last accepted, despite a successful v2 HTTP response. Reconcile and resume the same candidate. Both services end on v2, the migration is applied once, the known pending job completes once, and the final counts are `(2,2)`.
 
 **Observed on 2026-12-04 with controller `5409ad1` on disk `counter-e3ab6078e06f`.** V1 `69d7d4e4` passed `partial-v1-01` and was accepted in `run-2rKAMex6Ni`. V2 `390e57c1` passed `partial-v2-01`, including a fresh install and recovery of a second, pending job on a disposable v1 disk. The controller removed both disposable VMs and disks before promotion.
@@ -51,7 +51,7 @@ Under the operator's `nixos-homelab/` state directory, `counter/qualifications/<
 |---|---|---|---|
 | Before migration, promotion `run-z0ghFsM6b7` | v1 | (2, 1) | V1 web accepted job 2 while the worker was stopped. The verified schema-1 snapshot held job 1 complete and job 2 pending. |
 | Partial activation, same promotion | v1 | (2, 1) | V2 web ran on the qualified package. The v2 worker was inactive with PID 0. SQLite had schema 2 and the same two job IDs and flags. |
-| After reconciliation `run-e5z0ZwNLCT` | v2 | (2, 2) | Both processes ran the qualified package on the same v2 boot. Job 2 became complete. The SQLite schema cookie advanced from 2 to 3 during migration and stayed at 3 through recovery. |
+| After reconciliation `run-e5z0ZwNLCT` | v2 | (2, 2) | Both processes ran the qualified package on the same v2 boot. Job 2 became complete. SQLite’s count of schema changes (`PRAGMA schema_version`) advanced from 2 to 3 during migration and stayed at 3 through recovery. |
 
 Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `reports/counter-partial-fuFtaMf1/verification.json` under the operator state directory. A second read after recovery found the same rows, counts and release history. The held promotion keeps `counter-partial-activation.json` and `pre-migration.sqlite3` in its journal directory. The reconciliation run keeps `counter-acceptance.json`. The original scenario 1 VM retained its v2 boot, disk, accepted release and (1, 1) throughout the before/after checks.
 
@@ -60,7 +60,7 @@ Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `repor
 - **What it proves.** The rollback command protects acknowledged writes when the retained binary cannot open the current schema.
 - **Prepare the app.** Continue from scenario 1. Under v2, accept a second click and wait for `(2,2)`. Record both job IDs and the schema version.
 - **Prepare the infrastructure.** Retain v1 as the previous release. Record the current boot and both service packages. Request rollback through the controller while the migrated v2 database is authoritative.
-- **Implementation needed.** The counter target needs a rollback entry point that checks the live schema before selecting the retained release.
+- **Implementation needed.** The existing `just rollback-previous` dispatches to the M6 controller, which accepts only `lab`. Add counter-target dispatch and check the live SQLite schema against the retained release before changing the system profile or either service.
 - **Pass when** the controller refuses before switching either service. The same v2 boot and packages continue serving, schema version 2 and both completed jobs remain, and read-only smoke still returns `(2,2)`. A v1 process merely failing at startup would miss the controller guarantee.
 
 ### 4. Recover SQLite after disk loss — Pending
@@ -68,7 +68,7 @@ Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `repor
 - **What it proves.** An ordinary scheduled backup can recover a consistent database, including accepted work that the worker had yet to finish, on a different disk.
 - **Prepare the app.** Start this rehearsal with an empty database on its own counter disk and an accepted release. Complete one click, pause the worker, and accept a second. Record `(2,1)`, schema, job IDs, and completion flags. Let the normal backup schedule capture this state. Retain the snapshot ID and time and independently verify the backup.
 - **Prepare the infrastructure.** Record the outage time. Take the original counter disk offline and detach it. Use the independent [recovery kit](DICTIONARY.md#recovery-kit) and a verified blank replacement disk. Install the matching release and hold web, worker, and backup timer while restoring.
-- **Implementation needed.** Scenario 1 produced its SQLite snapshot during promotion on demand. This rehearsal needs the counter's scheduled backup and the restore path onto a replacement disk, with a pending job in the captured database.
+- **Implementation needed.** Scenario 2 verified a promotion-time snapshot with job 2 pending. Scenario 4 still needs an ordinary scheduled backup of that state and a restore onto an independently identified blank disk.
 - **Pass when** an independent SQLite integrity check succeeds and the restored rows match the recorded snapshot before either service writes. Start the services and observe the one pending job complete, reaching `(2,2)`. Reboot and confirm it stays complete. Record snapshot age at outage and time to usable service. The plan has no numeric recovery target.
 
 ## Preparing the proven scenarios

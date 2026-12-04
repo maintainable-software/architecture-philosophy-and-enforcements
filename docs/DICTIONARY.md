@@ -69,11 +69,14 @@ anywhere in `docs/`.
 
 ### Accepted Baseline
 
-The [release revision](#release-revision) the controller last verified on a
-persistent target. The next qualification installs that revision in a
-[disposable guest](#disposable-guest) and rehearses the upgrade to the
-candidate. A first installation has an empty baseline. The controller
-records the installed revision after the target passes its live smoke check.
+The [release revision](#release-revision) the controller last accepted on a
+persistent target after its live checks passed. The next qualification
+installs that revision in a [disposable guest](#disposable-guest) and
+rehearses the upgrade to the candidate. A first installation has an empty baseline. A target can boot a
+candidate while the previous revision is still accepted. For a
+[counter target](#counter-target), acceptance requires both services to run
+the qualified package and the expected jobs and counts to agree with the
+live database.
 
 ### Application Role
 
@@ -86,8 +89,8 @@ navigation or runtime orchestration. The registry calls this module role
 The persistent virtual machine that receives an operating system from the
 [builder](#builder). Its hostname is `app.lab.test`. It boots from its own
 disk and keeps its identity and data across OS updates. The [homelab](#homelab)
-uses this server to test releases with HTTP and headless fixtures. The
-[counter target](#counter-target) has its own persistent VM.
+uses this server to test releases with HTTP and headless fixtures. Each
+[counter target](#counter-target) runs on its own persistent VM.
 
 ### Application Shell
 
@@ -232,7 +235,8 @@ physical workstation. The workstation owns the private network, virtual
 machines, and disks. It bootstraps the [builder](#builder) by installing its
 first OS. The builder then provisions the [application server](#application-server).
 The workstation also manages a [GitLab test target](#gitlab-test-target) for
-the HTTP fixture and a [counter target](#counter-target) for stateful releases.
+the HTTP fixture and two independent [counter targets](#counter-target) for
+stateful releases.
 
 ### Host Pin
 
@@ -293,8 +297,11 @@ The workstation's persistent record of changes to the [homelab](#homelab).
 Each run has an ID, an intended change, and space to record what actually
 happened and where the evidence is kept. The same operator can inspect the
 latest run from a fresh checkout with `bash scripts/homelab-operation.sh status`.
-The [counter target](#counter-target) uses this workstation journal for
-qualification, promotion, cleanup and release reconciliation.
+Both [counter targets](#counter-target) use this workstation journal for
+qualification, promotion, cleanup and release reconciliation. A verified
+journal entry records the observed effect of that command. For example, a
+promotion can successfully establish a [promotion hold](#promotion-hold)
+while the previous release remains accepted.
 The [GitLab test target](#gitlab-test-target) keeps its journal under the
 runner's private controller state directory.
 An interrupted run goes through [reconciliation](#reconciliation).
@@ -316,6 +323,15 @@ tested output, and advances the accepted release after live smoke passes.
 For example, the GitLab operator supplies the passing job ID and exact commit
 to `just gitlab-deploy`.
 
+### Promotion Hold
+
+Release state that blocks a [lab target](#lab-target) from accepting a
+successor until the controller resolves an incomplete or failed deployment.
+On `counter-partial`, v2 web can serve requests while v1 remains the
+[accepted baseline](#accepted-baseline). Once [reconciliation](#reconciliation)
+confirms both v2 services and the expected job rows, the controller accepts
+v2 and clears the hold. [Partial activation rehearsal](homelab-scenarios.md#2-recover-a-partially-activated-release--proven)
+
 ### Provisioning
 
 Installing the first OS on the enrolled [lab target](#lab-target). Once
@@ -334,11 +350,13 @@ the evidence still applies before [promotion](#promotion).
 
 ### Reconciliation
 
-Determining what an interrupted or failed operation actually did and recording
-that outcome in the [operation journal](#operation-journal). For example,
-after an attempted update stopped, the operator verified that the previous
-generation was still running and its disk marker was intact. This established
-a known state from which to retry the update.
+Comparing a recorded operation with the live target to determine what
+actually happened. At the workstation, the operator records the verified
+outcome of an interrupted command in the [operation journal](#operation-journal).
+For a pending counter release, `just release-reconcile counter-partial`
+uses the recorded candidate and phase to resume deployment. If the
+qualified web service is serving and the worker is held, the controller
+checks the recorded boot, disk, schema and jobs before starting the worker.
 
 ### Recovery Kit
 
@@ -381,6 +399,15 @@ The generated `.claude/skills/.sync-skills-manifest` file records which skill
 copies the synchronizer owns and their last generated fingerprints. It lets
 sync detect manual edits and remove stale copies while preserving unrelated
 Claude skills. Commit it together with the generated skill directories.
+
+### Worker Hold
+
+A durable marker on a [counter target](#counter-target) that keeps the
+worker stopped across the v1-to-v2 boot. The web service can accept a job
+under v1 and serve its pending state under v2. After verifying the partial
+deployment, the controller removes the marker and starts the v2 worker. The
+separate v1 [writer fence](#writer-fence) continues to protect the migrated
+database from both old services.
 
 ### Workspace
 
