@@ -23,8 +23,13 @@ The process area explains how to find relevant docs, resolve missing context,
 and keep documentation aligned with the repository. Start with the
 [process overview](process/README.md).
 
-These areas and the [homelab scenario catalog](homelab-scenarios.md) belong to
-the [OKF v0.2 bundle](DICTIONARY.md#okf-bundle).
+The [homelab scenario catalog](homelab-scenarios.md) records what each
+rehearsal proves and where to find the operator’s evidence. Its companion
+[plan](../PLAN.homelab.md) contains the runbooks, and the
+[checkpoint](../PROGRESS.homelab.md) identifies the accepted release and next
+rehearsal.
+
+The two areas and the catalog belong to the [OKF v0.2 bundle](DICTIONARY.md#okf-bundle).
 The [root index](index.md) leads to shared resources and the area indexes.
 Descriptions, reading conditions, and tags let readers select a topic before
 opening it. Concept frontmatter supplies the descriptions and tags used in

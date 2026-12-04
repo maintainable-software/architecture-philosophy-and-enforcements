@@ -17,9 +17,9 @@ tags:
 
 ## Persistent counter rehearsals
 
-Use a **dedicated persistent counter VM** with its own disk, identity, release history, and backup state. Preserve the enrolled fixture VM and the separate [GitLab test target](DICTIONARY.md#gitlab-test-target). The `counter` target supports [qualification](DICTIONARY.md#qualification), [promotion](DICTIONARY.md#promotion), status, smoke and reconciliation. The local and GitLab targets select their own fixtures. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
+The [counter target](DICTIONARY.md#counter-target) supports [qualification](DICTIONARY.md#qualification), [promotion](DICTIONARY.md#promotion), read-only smoke, status and [reconciliation](DICTIONARY.md#reconciliation). Scenario 3 starts from the accepted v2 disk retained by scenario 1. Scenarios 2 and 4 need independently initialized counter disks. The enrolled [application server](DICTIONARY.md#application-server) and [GitLab test target](DICTIONARY.md#gitlab-test-target) each retain their own fixture. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 
-Use the packaged `counter-v1` and `counter-v2` and the `nixosModules.counter` module. Both services use `/var/lib/homelab-counter/counter.sqlite3`. V2 renames the job column `done` to `completed`. Counts below are **(Accepted, Completed)**. Seed data through the app and record expected counts and job IDs independently. Take live smoke observations read-only. The supplied HTTP smoke reads the web package and both counts. Verify the running worker package separately. [Counter setup and smoke command](../PLAN.homelab.md#run-the-counter)
+Use the packaged `counter-v1` and `counter-v2` and the `nixosModules.counter` module. Both services use `/var/lib/homelab-counter/counter.sqlite3`. V2 renames the job column `done` to `completed`. Counts below are **(Accepted, Completed)**. Accepted counts clicks saved with a durable job. Completed counts jobs the worker has finished. Seed data through the app and record expected counts and job IDs independently. Take live smoke observations read-only. The supplied HTTP smoke reads the web package and both counts. Verify the running worker package separately. [Counter setup and smoke command](../PLAN.homelab.md#run-the-counter)
 
 ### 1. Promote a qualified stateful release — Proven
 
@@ -28,13 +28,21 @@ Use the packaged `counter-v1` and `counter-v2` and the `nixosModules.counter` mo
 - **Prepare the infrastructure.** Establish v1 as the [accepted baseline](DICTIONARY.md#accepted-baseline). Record the persistent disk identity. Qualify the exact v2 candidate against v1 on a disposable disk, verify cleanup, and promote the recorded build. At cutover, quiesce the web and worker writers and verify a readable pre-migration SQLite snapshot before allowing the schema change.
 - **Pass when** the original disk serves v2, both running services use the qualified package, and the original completed job survives. Repeated read-only smoke reports v2 and `(1,1)`. The release record advances to v2 after these observations.
 
-- **Observed on 2026-12-04.** V1 `5bacbe5386ec24f7e80bf22448fab12d7571ab94` was accepted in `run-yuoJR6fq43` with job 1 complete. Run `counter-v2-01` qualified v2 `0773865c1562a002741a488a3e632942e9c519a6` against that baseline and removed both disposable VMs and disks. Promotion `run-zp8R129vQO` fenced both v1 writers and verified the external SQLite snapshot. The original disk `counter-cc10c539433e` then booted the qualified system. Independent pinned SSH confirmed that both processes ran the qualified v2 package, job 1 was complete under schema 2, and two HTTP reads returned `(1,1)`. The saved schema-1 snapshot passed a separate integrity and row check. Evidence is in `~/.local/state/nixos-homelab/reports/counter-promotion-YVs0NdJh/verification.json`.
+**Observed on 2026-12-04 with controller `d6baaff`.** The persistent VM kept disk `counter-cc10c539433e` throughout the rehearsal.
+
+| Release | Disposable qualification | Persistent result |
+|---|---|---|
+| V1 `5bacbe5386ec24f7e80bf22448fab12d7571ab94` | `counter-v1-02` passed the fresh installation and required checks. | `run-yuoJR6fq43` established the accepted baseline with job 1 complete and counts `(1,1)`. |
+| V2 `0773865c1562a002741a488a3e632942e9c519a6` | `counter-v2-01` passed a fresh installation and an upgrade from independently seeded v1. The controller removed both disposable VMs and disks. | `run-zp8R129vQO` applied the [writer fence](DICTIONARY.md#writer-fence) to v1, verified the external SQLite snapshot and booted the qualified system. Independent pinned SSH identified the v2 package in both running processes. SQLite returned job 1 complete under schema 2 and two HTTP reads returned `(1,1)`. |
+
+Under the operator's `nixos-homelab/` state directory, `counter/qualifications/<run-id>/report.json` holds each qualification and `operations/<run-id>/counter-acceptance.json` holds each promotion. The saved `operations/run-zp8R129vQO/pre-migration.sqlite3` passed a separate integrity check and contained the same counts and job under schema 1. The independent evidence index is `reports/counter-promotion-YVs0NdJh/verification.json`. [State directory and operator commands](../PLAN.homelab.md#operator-commands)
 
 ### 2. Recover a partially activated release — Pending
 
 - **What it proves.** A healthy web endpoint cannot cause the controller to accept an incomplete two-service deployment. After interruption the controller can determine which parts actually switched and finish safely.
 - **Prepare the app.** Use an independently initialized v1 counter disk. Complete one click, stop the worker, accept one more click, and record `(2,1)` and the pending job ID.
 - **Prepare the infrastructure.** Qualify v2. Arrange a controlled interruption after the database migrates and v2 web answers but before the v2 worker starts. Retain the operation record. Read the actual schema, running service packages, pending job, and last accepted release before retrying.
+- **Implementation needed.** The current promotion checks for one completed job before cutover. This rehearsal needs a controller path that admits the recorded pending job, holds the worker through migration, then resumes it on the same candidate.
 - **Pass when** the controller holds the release with v1 still recorded as last accepted, despite a successful v2 HTTP response. Reconcile and resume the same candidate. Both services end on v2, the migration is applied once, the known pending job completes once, and the final counts are `(2,2)`.
 
 ### 3. Refuse an incompatible rollback — Pending
@@ -42,6 +50,7 @@ Use the packaged `counter-v1` and `counter-v2` and the `nixosModules.counter` mo
 - **What it proves.** The rollback command protects acknowledged writes when the retained binary cannot open the current schema.
 - **Prepare the app.** Continue from scenario 1. Under v2, accept a second click and wait for `(2,2)`. Record both job IDs and the schema version.
 - **Prepare the infrastructure.** Retain v1 as the previous release. Record the current boot and both service packages. Request rollback through the controller while the migrated v2 database is authoritative.
+- **Implementation needed.** The counter target needs a rollback entry point that checks the live schema before selecting the retained release.
 - **Pass when** the controller refuses before switching either service. The same v2 boot and packages continue serving, schema version 2 and both completed jobs remain, and read-only smoke still returns `(2,2)`. A v1 process merely failing at startup would miss the controller guarantee.
 
 ### 4. Recover SQLite after disk loss — Pending
@@ -49,6 +58,7 @@ Use the packaged `counter-v1` and `counter-v2` and the `nixosModules.counter` mo
 - **What it proves.** An ordinary scheduled backup can recover a consistent database, including accepted work that the worker had yet to finish, on a different disk.
 - **Prepare the app.** Start this rehearsal with an empty database on its own counter disk and an accepted release. Complete one click, pause the worker, and accept a second. Record `(2,1)`, schema, job IDs, and completion flags. Let the normal backup schedule capture this state. Retain the snapshot ID and time and independently verify the backup.
 - **Prepare the infrastructure.** Record the outage time. Take the original counter disk offline and detach it. Use the independent [recovery kit](DICTIONARY.md#recovery-kit) and a verified blank replacement disk. Install the matching release and hold web, worker, and backup timer while restoring.
+- **Implementation needed.** Scenario 1 produced its SQLite snapshot during promotion on demand. This rehearsal needs the counter's scheduled backup and the restore path onto a replacement disk, with a pending job in the captured database.
 - **Pass when** an independent SQLite integrity check succeeds and the restored rows match the recorded snapshot before either service writes. Start the services and observe the one pending job complete, reaching `(2,2)`. Reboot and confirm it stays complete. Record snapshot age at outage and time to usable service. The plan has no numeric recovery target.
 
 ## Preparing the proven scenarios

@@ -1,6 +1,7 @@
 # Architecture Philosophy And Enforcements Template
 
 - [What This Template Is For](#what-this-template-is-for)
+- [NixOS homelab](#nixos-homelab)
 - [Dependency](#dependency)
 - [Decide The Target Shape](#decide-the-target-shape)
 - [Adopt The Template](#adopt-the-template)
@@ -38,6 +39,14 @@ It ships no standalone architecture-fitness checker. ESLint handles the static
 source and import relationships this template currently enforces. A destination
 may add a narrow mechanism for a concrete, documented blind spot, but should not
 maintain a parallel generic boundary graph.
+
+## NixOS homelab
+
+The `nixos-project-setup` branch also contains a NixOS delivery lab. To resume
+work, start with the [implementation checkpoint](PROGRESS.homelab.md) for the
+accepted release and next rehearsal. The [plan and operator runbooks](PLAN.homelab.md)
+describe how to operate each target. The [scenario catalog](docs/homelab-scenarios.md)
+gives the pass conditions and evidence for each rehearsal.
 
 ## Dependency
 

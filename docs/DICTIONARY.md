@@ -87,8 +87,7 @@ The persistent virtual machine that receives an operating system from the
 [builder](#builder). Its hostname is `app.lab.test`. It boots from its own
 disk and keeps its identity and data across OS updates. The [homelab](#homelab)
 uses this server to test releases with HTTP and headless fixtures. The
-[counter rehearsals](homelab-scenarios.md#persistent-counter-rehearsals)
-call for a separate persistent VM.
+[counter target](#counter-target) has its own persistent VM.
 
 ### Application Shell
 
@@ -153,6 +152,14 @@ A monorepo workspace that owns a product or application concept and exposes
 it through a package root. Other workspaces can import that root when the
 boundary registry grants access. The registry gives this workspace the role
 `conceptual-package`.
+
+### Counter Target
+
+The workstation-owned VM selected by `counter` in release commands. It runs
+the counter web service and worker against one SQLite database. Its disk,
+SSH identity and release history persist across [promotions](#promotion).
+`just release-status counter` reads the accepted release and observes the
+running target. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 
 ### Data Model
 
@@ -222,6 +229,8 @@ The local environment for building, installing, and updating a server on one
 physical workstation. The workstation owns the private network, virtual
 machines, and disks. It bootstraps the [builder](#builder) by installing its
 first OS. The builder then provisions the [application server](#application-server).
+The workstation also manages a [GitLab test target](#gitlab-test-target) for
+the HTTP fixture and a [counter target](#counter-target) for stateful releases.
 
 ### Host Pin
 
@@ -282,6 +291,8 @@ The workstation's persistent record of changes to the [homelab](#homelab).
 Each run has an ID, an intended change, and space to record what actually
 happened and where the evidence is kept. The same operator can inspect the
 latest run from a fresh checkout with `bash scripts/homelab-operation.sh status`.
+The [counter target](#counter-target) uses this workstation journal for
+qualification, promotion, cleanup and release reconciliation.
 The [GitLab test target](#gitlab-test-target) keeps its journal under the
 runner's private controller state directory.
 An interrupted run goes through [reconciliation](#reconciliation).
@@ -342,7 +353,10 @@ fixture records from a scheduled snapshot onto a blank disk and verify their che
 The exact Git commit selected as the source for an installation or update.
 The [builder](#builder) receives this commit for the enrolled app. For the
 [GitLab test target](#gitlab-test-target), the workstation fetches it from
-the fixture project's `main`. The deployment commands can come from their
+the fixture project's `main`. For the [counter target](#counter-target), the
+commit in the private release repository selects the counter package. The
+counter's HTTP `revision` field identifies the running package by its Nix
+store path. The deployment commands can come from their
 own revision. For example, command revision C fixed activation of OS
 candidate B, so the app server booted B.
 
@@ -372,6 +386,14 @@ The package or application boundary represented by one entry in the boundary
 registry. Each entry identifies a package name, path, and source root. In a
 single-package repository the sole workspace is the repository root. In a
 monorepo each declared package or application has its own entry.
+
+### Writer Fence
+
+A control that prevents an application from changing persistent data while
+the operator backs it up or migrates it. For the [counter target](#counter-target),
+the controller sets a durable marker and stops the v1 web and worker services.
+Both v1 units check the marker before starting, including after a reboot.
+[Counter promotion rehearsal](homelab-scenarios.md#persistent-counter-rehearsals)
 
 ## Meta And Internal Terms
 
