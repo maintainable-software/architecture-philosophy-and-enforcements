@@ -1,5 +1,6 @@
-"""Counter-specific admission, continuity and interrupted promotion regression tests."""
+"""Counter release admission, promotion, recovery and rollback regression tests."""
 
+from copy import deepcopy
 import hashlib
 from pathlib import Path
 import subprocess
@@ -229,6 +230,54 @@ class CounterReleaseTests(unittest.TestCase):
         self.assertTrue(report["teardown"]["disk_absent"])
         self.assertEqual(report["checks"]["upgrade"]["evidence"]["observed"]["database"]["jobs"], [[72, 1]])
         self.assertEqual(self.git("-C", self.repo, "rev-parse", accepted["tag"]), revision)
+
+    def test_refuses_retained_v1_on_live_schema_2_and_preserves_a_later_completed_job(self):
+        baseline = self.accept_baseline()
+        revision = self.release(2)
+        self.ctl.promote(revision, "qualified-2", directory(self.run / "v2"))
+        guest = self.machines.vms[self.ctl.persistent]
+        guest["jobs"].append([91, 1])
+        before_guest = deepcopy(guest)
+        before_state = self.ctl.state()
+        switches = self.workload.switches
+
+        result = self.ctl.rollback("Rehearse refusal on migrated SQLite", directory(self.run / "rollback"))
+
+        self.assertEqual(result["status"], "refused")
+        self.assertEqual((result["accepted"], result["previous"]), (revision, baseline))
+        self.assertEqual((result["live_schema"], result["previous_schema"]), (2, 1))
+        proof = read_json(Path(result["evidence"]))
+        self.assertEqual(proof["requested_reason"], "Rehearse refusal on migrated SQLite")
+        self.assertEqual(proof["serving"]["observed"]["database"],
+                         {"schema": 2, "counts": [2, 2], "jobs": [[72, 1], [91, 1]]})
+        self.assertEqual(guest, before_guest)
+        self.assertEqual(self.workload.switches, switches)
+        self.assertEqual(self.ctl.state(), before_state)
+
+    def test_unavailable_live_observation_cannot_produce_a_verified_rollback_refusal(self):
+        self.accept_baseline()
+        revision = self.release(2)
+        self.ctl.promote(revision, "qualified-2", directory(self.run / "v2"))
+        self.machines.vms[self.ctl.persistent]["worker"] = False
+        operation = directory(self.run / "rollback")
+
+        with self.assertRaisesRegex(RuntimeError, "Incomplete activation"):
+            self.ctl.rollback("Check schema with worker unavailable", operation)
+
+        self.assertFalse((operation / "counter-rollback.json").exists())
+        self.assertEqual(self.ctl.state()["accepted"]["artifact"]["revision"], revision)
+
+    def test_changed_retained_v1_package_cannot_supply_a_rollback_schema(self):
+        baseline = self.accept_baseline()
+        revision = self.release(2)
+        self.ctl.promote(revision, "qualified-2", directory(self.run / "v2"))
+        self.artifacts.versions[baseline] = 2
+        operation = directory(self.run / "rollback")
+
+        with self.assertRaisesRegex(RuntimeError, "Unexpected package"):
+            self.ctl.rollback("Check a replaced retained package", operation)
+
+        self.assertFalse((operation / "counter-rollback.json").exists())
 
     def test_incomplete_worker_holds_old_acceptance_until_same_boot_recovers(self):
         baseline = self.accept_baseline()

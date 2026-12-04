@@ -105,9 +105,9 @@ release-status target:
 smoke target revision:
     @bash scripts/homelab-release-command.sh smoke "$@"
 
-# Manually recover the previous compatible release and hold automation.
+# Request manual rollback to the retained release after checking live state compatibility.
 rollback-previous target reason="Manual recovery requested":
-    @python3 -B scripts/homelab-m6.py rollback "$@"
+    @bash scripts/homelab-release-command.sh rollback "$@"
 
 # Clear a recovered hold after validating a fresh qualification on corrected main.
 release-resume target run_id:

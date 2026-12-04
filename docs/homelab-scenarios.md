@@ -60,7 +60,7 @@ Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `repor
 - **What it proves.** The rollback command protects acknowledged writes when the retained binary cannot open the current schema.
 - **Prepare the app.** Continue from scenario 1. Under v2, accept a second click and wait for `(2,2)`. Record both job IDs and the schema version.
 - **Prepare the infrastructure.** Retain v1 as the previous release. Record the current boot and both service packages. Request rollback through the controller while the migrated v2 database is authoritative.
-- **Implementation needed.** The existing `just rollback-previous` dispatches to the M6 controller, which accepts only `lab`. Add counter-target dispatch and check the live SQLite schema against the retained release before changing the system profile or either service.
+- **Request rollback.** Run `just rollback-previous counter "Rehearse v2 to v1 rollback"`. Under the target lock, the controller verifies the retained package and its schema selector, then reads both services and the live SQLite database. When the live schema is newer, the command exits nonzero and the operation journal records the verified refusal in `counter-rollback.json`.
 - **Pass when** the controller refuses before switching either service. The same v2 boot and packages continue serving, schema version 2 and both completed jobs remain, and read-only smoke still returns `(2,2)`. A v1 process merely failing at startup would miss the controller guarantee.
 
 ### 4. Recover SQLite after disk loss — Pending

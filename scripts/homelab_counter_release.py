@@ -491,6 +491,30 @@ class CounterRelease:
                 "The counter boot changed during read-only smoke")
         return {"status": "serving", "revision": revision, "observed": observation, "identity": after}
 
+    def rollback(self, reason, operation):
+        state = self.state()
+        require(not state["pending"] and not state["hold"], "Counter rollback requires a settled target")
+        accepted = state["accepted"]
+        require(accepted and accepted["previous"], "There is no previous accepted counter release")
+        previous = accepted["previous"]
+        self.verify_artifact(previous)
+        revision = accepted["artifact"]["revision"]
+        serving = self.smoke(state, revision, operation)
+        live_schema = serving["observed"]["database"]["schema"]
+        previous_schema = previous["schema"]
+        # Current qualification admits only v1 followed by v2. A compatible pair
+        # would require a separate, qualified activation and recovery path.
+        require(live_schema > previous_schema, "Compatible counter rollback is not implemented")
+        evidence = operation / "counter-rollback.json"
+        result = {
+            "status": "refused",
+            "reason": f"Live SQLite schema {live_schema} is newer than retained counter schema {previous_schema}",
+            "accepted": revision, "previous": previous["revision"],
+            "live_schema": live_schema, "previous_schema": previous_schema, "evidence": str(evidence),
+        }
+        write_json(evidence, {**result, "requested_reason": reason, "serving": serving, "retained": previous})
+        return result
+
     def status(self, operation):
         state = self.state()
         result = {"accepted": state["accepted"], "pending": state["pending"], "hold": state["hold"],
@@ -514,12 +538,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=machines.TARGETS, default=TARGET)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("qualify", "promote", "smoke", "reconcile", "status", "cleanup"):
+    for name in ("qualify", "promote", "smoke", "reconcile", "status", "cleanup", "rollback"):
         command = commands.add_parser(name)
         if name in ("qualify", "promote", "smoke"):
             command.add_argument("revision")
         if name in ("qualify", "promote", "cleanup"):
             command.add_argument("run_id")
+        if name == "rollback":
+            command.add_argument("reason")
     args = parser.parse_args()
     import homelab_counter_artifact as artifacts
     import homelab_counter_guest as workload
@@ -545,6 +571,8 @@ def main():
                 result = controller.promote(args.revision, args.run_id, operation)
             elif args.action == "cleanup":
                 result = controller.cleanup(args.run_id)
+            elif args.action == "rollback":
+                result = controller.rollback(args.reason, operation)
             else:
                 result = controller.continue_release(controller.state(), operation, resume_original=True)
         observation.write_text(json.dumps(result) + "\n")
