@@ -11,7 +11,7 @@ from homelab_qualification_guest import SEED
 from homelab_qualification_resources import LIBVIRT, PROJECT, capacity, domain_xml, owned_domain, ports, teardown, virsh
 
 
-TARGETS = ("counter", "counter-partial")
+TARGETS = ("counter", "counter-partial", "counter-recovery")
 
 
 def _names(domain, disposable, target):

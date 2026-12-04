@@ -5,7 +5,7 @@ scripts_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 action=$1
 shift
 target=$1
-if [[ $target != counter && $target != counter-partial ]]; then
+if [[ $target != counter && $target != counter-partial && $target != counter-recovery ]]; then
   case "$action" in
     qualify) exec python3 -B "$scripts_dir/homelab-qualification.py" qualify "$@" ;;
     rollback) exec python3 -B "$scripts_dir/homelab-m6.py" rollback "$@" ;;

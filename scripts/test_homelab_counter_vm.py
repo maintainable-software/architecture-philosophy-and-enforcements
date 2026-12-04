@@ -33,6 +33,15 @@ class CounterDiskOwnership(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "different target"):
             vm.connect(self.directory, self.directory)
 
+    def test_recovery_disk_is_bound_to_its_own_persistent_domain(self):
+        owner = vm._owner(self.directory, create=True, target="counter-recovery")
+        self.assertEqual(owner["name"], "nixos-homelab-counter-recovery")
+        for other in ("counter", "counter-partial"):
+            with self.subTest(target=other), self.assertRaisesRegex(RuntimeError, "different target"):
+                vm.connect(self.directory, self.directory, target=other)
+        with self.assertRaisesRegex(RuntimeError, "persistent counter"):
+            vm.cleanup(self.directory, target="counter-recovery")
+
     def test_only_the_qualifying_target_can_clean_up_its_disposable_counter(self):
         owner = vm._owner(self.directory, create=True, disposable=True, target="counter-partial")
         with patch.object(vm, "teardown") as teardown:
