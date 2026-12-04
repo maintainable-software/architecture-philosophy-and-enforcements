@@ -11,7 +11,7 @@ tags:
 
 # Homelab Infrastructure Scenario Catalog
 
-**Three of four persistent counter rehearsals passed.** The original VM promoted v2 and refused rollback to v1 after a second write. A separate VM recovered from partial activation. SQLite recovery after disk loss is pending. As of 2026-12-04, the [homelab](DICTIONARY.md#homelab) has also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
+**All four persistent counter rehearsals passed.** The original VM promoted v2 and refused rollback to v1 after a second write. A separate VM recovered from partial activation. A third VM recovered SQLite from a scheduled backup after its source disk was detached. As of 2026-12-04, the [homelab](DICTIONARY.md#homelab) has also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
 
 **Proven** means the stated observation was recorded in the environment identified in the row or section. **Pending** means the stated pass condition still needs to be observed. When a pending scenario passes, update its status with the tested revision, run ID, and evidence location. Keep private reports in operator state.
 
@@ -69,13 +69,22 @@ Independent reads before and after the request matched on the boot ID, system pr
 
 **Could the exact v1 release serve again?** Yes, with a schema-1 database. The [verified pre-migration snapshot](#1-promote-a-qualified-stateful-release--proven) contains only job 1. Restoring it on a separate disk would recover v1’s historical `(1,1)`. Keeping job 2 requires recovering the later write as well. A reverse migration of a consistent v2 copy could preserve both completed job IDs at `(2,2)`. The live rehearsal verified refusal and continued v2 service. Both routes back to v1 await an end-to-end rehearsal. [Recovery options and verification criteria](../PLAN.homelab.md#returning-the-original-counter-to-v1)
 
-### 4. Recover SQLite after disk loss — Pending
+### 4. Recover SQLite after disk loss — Proven
 
 - **What it proves.** An ordinary scheduled backup can recover a consistent database, including accepted work that the worker had yet to finish, on a different disk.
 - **Prepare the app.** Start this rehearsal with an empty database on its own counter disk and an accepted release. Complete one click, pause the worker, and accept a second. Record `(2,1)`, schema, job IDs, and completion flags. Let the normal backup schedule capture this state. Retain the snapshot ID and time and independently verify the backup.
 - **Prepare the infrastructure.** Record the outage time. Take the original counter disk offline and detach it. Use the independent [recovery kit](DICTIONARY.md#recovery-kit) and a verified blank replacement disk. Install the matching release and hold web, worker, and backup timer while restoring.
-- **Implementation needed.** Scenario 2 verified a promotion-time snapshot with job 2 pending. Scenario 4 still needs an ordinary scheduled backup of that state and a restore onto an independently identified blank disk.
 - **Pass when** an independent SQLite integrity check succeeds and the restored rows match the recorded snapshot before either service writes. Start the services and observe the one pending job complete, reaching `(2,2)`. Reboot and confirm it stays complete. Record snapshot age at outage and time to usable service. The plan has no numeric recovery target.
+
+**Observed on 2026-12-04 with v1 release `ea54cab4`.** Qualification `recovery-v1-01` passed and promotion `run-oyq4N4SylT` accepted v1 on source disk `counter-ddba7275915e`. Seed `run-Ux1fSzOVfi` left job 1 complete and job 2 pending. The workstation calendar timer triggered backup operation `run-oWsJsENA0P`, which captured both rows at 10:28:03 UTC in snapshot `0d333e4ff8b9d4b7172d7dd601a4fcf628f328045832be6c59d07c16b400717e`. Independent readback matched the systemd invocation, manifest, payload checksum and source rows. [SQLite backup and restore runbook](../PLAN.homelab.md#recover-the-counter-from-a-scheduled-sqlite-backup)
+
+| Stage | Observation |
+|---|---|
+| Before either writer started | Restore `run-rY9YP4YC57` on controller `71b8ae6` verified zero data across the blank 16 GiB disk `counter-2cd703d592f1`, installed the qualified v1 release and restored the scheduled payload. Independent pinned SSH found both service start timestamps and PIDs at zero. SQLite passed integrity checking with the same two IDs and flags at (2,1). The source was detached. |
+| Service resumed | In `run-6ddxJgmKWn` on `9219274`, the worker completed job 2. At 10:31:48 UTC, HTTP and SQLite agreed on (2,2). Snapshot age at outage was **71.5 seconds**. Time from outage to verified usable service was **153.6 seconds**, including the fenced inspection. |
+| After reboot | The same replacement disk booted v1 again. Both original job IDs remained complete at (2,2) and the controller accepted the replacement disk. The operator retained the detached source and left the rehearsal timer disabled. |
+
+Private evidence is indexed in `reports/counter-recovery-816d5294/verification.json`. The final recovery record is `operations/run-6ddxJgmKWn/counter-recovery.json`.
 
 ## Preparing the proven scenarios
 

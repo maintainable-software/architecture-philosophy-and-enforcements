@@ -8,9 +8,9 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Persistent GitLab deployment passed on 2026-12-03.** The workstation installed the GitLab HTTP fixture on its own test VM at `bd2e8fd0`. [GitLab job #516838](https://gitlab.interactive-pioneers.com/jgsalomon/test-project/-/jobs/516838) rehearsed the upgrade to `9917d03c` and confirmed disposable cleanup. The operator then promoted that exact commit to the same persistent disk. Independent pinned HTTPS returned 200 and the full new SHA. The [checkpoint](PROGRESS.homelab.md) records the release evidence. Use the [deployment runbook](#persistent-gitlab-http-deployment) for a subsequent release.
 
-**Three persistent counter rehearsals passed on 2026-12-04.** The original VM booted the qualified v2 system and preserved job 1 through SQLite migration. After job 2 completed, the controller refused rollback to v1 and both v2 services continued on the same boot with both jobs intact. On its independent disk, `counter-partial` held v1 as accepted while v2 web served without its worker, then recovered job 2 exactly once and accepted v2. See the [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) and [counter release runbook](#promote-a-persistent-counter-release).
+**All four persistent counter rehearsals passed on 2026-12-04.** The original VM booted the qualified v2 system and preserved job 1 through SQLite migration. After job 2 completed, the controller refused rollback to v1 and both v2 services continued on the same boot with both jobs intact. On its independent disk, `counter-partial` held v1 as accepted while v2 web served without its worker, then recovered job 2 exactly once and accepted v2. On `counter-recovery`, a blank replacement disk restored a scheduled SQLite snapshot, completed the pending job and kept both jobs across reboot. See the [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) and [counter release runbook](#promote-a-persistent-counter-release).
 
-[Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Pending infrastructure scenarios](#prove-the-pending-infrastructure-scenarios) · [Counter app](#counter-app)
+[Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Persistent counter rehearsals](#persistent-counter-rehearsals) · [Counter app](#counter-app)
 
 ## Starting conditions
 
@@ -79,7 +79,7 @@ Use ordinary Nix outputs and executable checks. Start with two small fixture def
 | Commit selection, test failure, cancellation and hook ordering | Use a local Git repository with real commits and tags. Substitute a script that passes, fails, waits on a signal or records its invocation. A mock migration can record the revision and fail on demand. Check the actual dispatcher's decision and operation order. |
 | A revision can be served and observed | **HTTP fixture:** configure a stock server to return a static revision string. For the HTTPS test use the real proxy, certificate validation and firewall. A request from the builder must return the running revision. No custom API or browser UI is needed. |
 | The same commands also deliver a headless workload | **Headless fixture:** a systemd oneshot writes its packaged revision to a runtime marker on startup. Its check reads the marker for this boot over the enrolled connection. Give it no HTTP listener or database. Only the fixture configuration and its checks change. |
-| State survives activation, rollback and loss of disk | Stand in for a database with a file containing synthetic records on the guest data path. Compute its checksum independently. Exercise the real persistent disk, backup transport, encrypted repository, fresh-disk restore and reboot. Record the evidence as file recovery. The [counter rehearsals](#prove-the-pending-infrastructure-scenarios) cover SQLite migration, rollback compatibility and recovery. |
+| State survives activation, rollback and loss of disk | Stand in for a database with a file containing synthetic records on the guest data path. Compute its checksum independently. Exercise the real persistent disk, backup transport, encrypted repository, fresh-disk restore and reboot. Record the evidence as file recovery. The [counter rehearsals](#persistent-counter-rehearsals) cover SQLite migration, rollback compatibility and recovery. |
 
 Reuse the M1–M2 evidence for unchanged mechanisms. Use fast fixture-driven tests for decision branches before allocating guests. Group the live observations into a small number of runs. A simulated SSH success cannot establish host identity, a successful cleanup callback cannot establish that a guest disappeared, and a saved snapshot ID alone cannot establish that the bytes can be restored.
 
@@ -540,7 +540,7 @@ After startup, compare both guests with the pre-shutdown observations. Each must
 
 ## After infrastructure acceptance
 
-### Prove the pending infrastructure scenarios
+### Persistent counter rehearsals
 
 The [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) defines the pass condition and evidence for each rehearsal.
 
@@ -549,7 +549,7 @@ The [scenario catalog](docs/homelab-scenarios.md#persistent-counter-rehearsals) 
 | 1. Promote a qualified stateful release | **Proven.** The dedicated counter target accepted v2 on its original v1 disk. Keep that disk, both releases, their private repository and the verified pre-migration snapshot. |
 | 2. Recover a partially activated release | **Proven.** On an independent disk, v1 remained accepted while v2 web served (2, 1) with its worker held. Reconciliation on the same boot completed job 2 once and accepted v2 at (2, 2). |
 | 3. Refuse an incompatible rollback | **Proven.** On scenario 1’s v2 disk, the controller refused retained v1 before switching either service. The same boot, profile and both processes continued serving schema 2 with jobs 1 and 2 complete. |
-| 4. Recover SQLite after disk loss | **Pending (next).** Use a separate disk and an ordinary scheduled backup containing one pending job. Verify the restored rows on a blank replacement disk before resuming the worker. |
+| 4. Recover SQLite after disk loss | **Proven.** An ordinary scheduled backup restored job 1 complete and job 2 pending on a verified blank disk. The worker finished job 2, and both jobs stayed complete after reboot. [Recovery evidence](docs/homelab-scenarios.md#4-recover-sqlite-after-disk-loss--proven) |
 
 **Pass condition.** Each rehearsal must meet its catalog entry’s pass condition. Mark it **Proven** only after observing that outcome, and record the tested revision, run ID, and evidence location in the catalog. Update the [implementation checkpoint](PROGRESS.homelab.md) as each result is verified. This milestone is complete when all four entries have recorded passing evidence.
 
@@ -591,14 +591,14 @@ For a NixOS host, import the flake's `nixosModules.counter` and set `services.ho
 
 #### Promote a persistent counter release
 
-**Inspect the enrolled targets in a fresh session.** Open `nix develop` on the operator workstation. Read the [checkpoint](PROGRESS.homelab.md#fresh-session), then compare the journal and both target records with the running VMs.
+**Inspect the enrolled targets in a fresh session.** Open `nix develop` on the operator workstation. Read the [checkpoint](PROGRESS.homelab.md#fresh-session), then compare the journal and all three target records with the running VMs.
 
 ```sh
 lab_state="${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab"
 git status --short --branch
 bash scripts/homelab-operation.sh status
 virsh --readonly -c qemu:///session list --all
-for enrolled in counter counter-partial; do
+for enrolled in counter counter-partial counter-recovery; do
   just release-status "$enrolled" | jq --arg target "$enrolled" '{
     target: $target, status, phase: .pending.phase, hold,
     accepted: .accepted.artifact.revision, live: .live.revision,
@@ -608,7 +608,7 @@ for enrolled in counter counter-partial; do
 done
 ```
 
-At the last verified handoff, both targets were `ready` at (2, 2). The original `counter` retained its v2 disk after refusing rollback to v1. The independent `counter-partial` disk retained scenario 2’s reconciled v2. A `worker-held` target exposes fresh web, worker and SQLite observations under `.partial` in release status. [Verified handoff](PROGRESS.homelab.md)
+At the last verified handoff, all three targets were `ready` at (2, 2). The original `counter` retained its v2 disk after refusing rollback to v1. The independent `counter-partial` disk retained scenario 2’s reconciled v2. The replacement `counter-recovery` disk serves its accepted v1 after scenario 4. A `worker-held` target exposes fresh web, worker and SQLite observations under `.partial` in release status. [Verified handoff](PROGRESS.homelab.md)
 
 For a separate smoke check on a settled target, select its name and use the accepted full SHA. Its private `main` may already point to another candidate.
 
@@ -619,7 +619,7 @@ accepted=$(jq -er 'select(.pending == null and .hold == null) | .accepted.artifa
   "$counter_state/releases/$target/state.json") && just smoke "$target" "$accepted"
 ```
 
-Each name selects its own libvirt domain, ownership checks, source repository, qualification records and release history. Both use the same counter packages and `infra/targets/counter/schema` selector. The controller admits an initial v1 followed by an upgrade to v2. Both enrolled targets have finished that sequence. The preparation and promotion examples below describe a fresh allocation.
+Each name selects its own libvirt domain, ownership checks, source repository, qualification records and release history. All three use the same counter packages and `infra/targets/counter/schema` selector. The controller admits an initial v1 followed by an upgrade to v2. The original and partial-activation targets have finished that sequence. The disk-loss target used v1 throughout recovery. The preparation and promotion examples below describe a fresh allocation.
 
 On a settled counter target, `just rollback-previous "$target" "Reason for recovery"` checks the retained release against the live SQLite schema. A v2-to-v1 refusal exits nonzero and writes `counter-rollback.json` in the verified operation directory. After the request, use `just release-status "$target"` and smoke the accepted SHA to check the boot, both packages and jobs. For recovery with the exact v1 release, see [Returning the original counter to v1](#returning-the-original-counter-to-v1). The [SQLite disk-loss runbook](#recover-the-counter-from-a-scheduled-sqlite-backup) uses the separate `counter-recovery` enrollment.
 
