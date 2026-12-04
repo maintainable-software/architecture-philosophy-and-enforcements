@@ -11,7 +11,7 @@ tags:
 
 # Homelab Infrastructure Scenario Catalog
 
-**Stateful promotion passed on the persistent counter VM. Three infrastructure scenarios remain.** As of 2026-12-04, the [homelab](DICTIONARY.md#homelab) has passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. The counter has passed disposable tests and a controller-managed v1-to-v2 migration on its original disk. Recovery from partial activation, rollback refusal, and SQLite recovery after disk loss still need end-to-end evidence. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
+**Stateful promotion and recovery from partial activation passed on separate persistent counter VMs.** As of 2026-12-04, the [homelab](DICTIONARY.md#homelab) has passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. Refusing an incompatible rollback and recovering SQLite after disk loss still need end-to-end evidence. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
 
 **Proven** means the stated observation was recorded in the environment identified in the row or section. **Pending** means the stated pass condition still needs to be observed. When a pending scenario passes, update its status with the tested revision, run ID, and evidence location. Keep private reports in operator state.
 
@@ -37,13 +37,23 @@ Use the packaged `counter-v1` and `counter-v2` and the `nixosModules.counter` mo
 
 Under the operator's `nixos-homelab/` state directory, `counter/qualifications/<run-id>/report.json` holds each qualification and `operations/<run-id>/counter-acceptance.json` holds each promotion. The saved `operations/run-zp8R129vQO/pre-migration.sqlite3` passed a separate integrity check and contained the same counts and job under schema 1. The independent evidence index is `reports/counter-promotion-YVs0NdJh/verification.json`. [State directory and operator commands](../PLAN.homelab.md#operator-commands)
 
-### 2. Recover a partially activated release — Pending
+### 2. Recover a partially activated release — Proven
 
 - **What it proves.** A healthy web endpoint cannot cause the controller to accept an incomplete two-service deployment. After interruption the controller can determine which parts actually switched and finish safely.
 - **Prepare the app.** Use an independently initialized v1 counter disk. Complete one click, stop the worker, accept one more click, and record `(2,1)` and the pending job ID.
 - **Prepare the infrastructure.** Qualify v2. Arrange a controlled interruption after the database migrates and v2 web answers but before the v2 worker starts. Retain the operation record. Read the actual schema, running service packages, pending job, and last accepted release before retrying.
 - **Run the rehearsal.** Qualify and promote on `counter-partial`. Its v2 promotion records the pending v1 job and stops with the v2 worker held. Inspect the reported evidence and `just release-status counter-partial`, then use `just release-reconcile counter-partial` to resume the same release. [Counter release runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 - **Pass when** the controller holds the release with v1 still recorded as last accepted, despite a successful v2 HTTP response. Reconcile and resume the same candidate. Both services end on v2, the migration is applied once, the known pending job completes once, and the final counts are `(2,2)`.
+
+**Observed on 2026-12-04 with controller `5409ad1` on disk `counter-e3ab6078e06f`.** V1 `69d7d4e4` passed `partial-v1-01` and was accepted in `run-2rKAMex6Ni`. V2 `390e57c1` passed `partial-v2-01`, including a fresh install and recovery of a second, pending job on a disposable v1 disk. The controller removed both disposable VMs and disks before promotion.
+
+| Persistent observation | Accepted release | HTTP counts | SQLite and services |
+|---|---|---|---|
+| Before migration, promotion `run-z0ghFsM6b7` | v1 | (2, 1) | V1 web accepted job 2 while the worker was stopped. The verified schema-1 snapshot held job 1 complete and job 2 pending. |
+| Partial activation, same promotion | v1 | (2, 1) | V2 web ran on the qualified package. The v2 worker was inactive with PID 0. SQLite had schema 2 and the same two job IDs and flags. |
+| After reconciliation `run-e5z0ZwNLCT` | v2 | (2, 2) | Both processes ran the qualified package on the same v2 boot. Job 2 became complete. The SQLite schema cookie advanced from 2 to 3 during migration and stayed at 3 through recovery. |
+
+Independent pinned SSH, HTTP, SQLite and libvirt readbacks are indexed in `reports/counter-partial-fuFtaMf1/verification.json` under the operator state directory. A second read after recovery found the same rows, counts and release history. The held promotion keeps `counter-partial-activation.json` and `pre-migration.sqlite3` in its journal directory. The reconciliation run keeps `counter-acceptance.json`. The original scenario 1 VM retained its v2 boot, disk, accepted release and (1, 1) throughout the before/after checks.
 
 ### 3. Refuse an incompatible rollback — Pending
 
