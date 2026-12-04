@@ -11,7 +11,7 @@ tags:
 
 # Homelab Infrastructure Scenario Catalog
 
-**All four planned persistent counter rehearsals passed on 2026-12-04.** They covered v2 promotion, recovery from partial activation, refusal of an incompatible rollback, and SQLite recovery from a scheduled backup after disk loss. Two follow-ups recovered the retained v1 release. An isolated copy served two completed jobs. The subsequent live handover preserved a third job acknowledged on v2 and processed a fourth on the enrolled v1 replacement. The [homelab](DICTIONARY.md#homelab) also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
+**All four planned persistent counter rehearsals passed on 2026-12-04.** They covered v2 promotion, recovery from partial activation, refusal of an incompatible rollback, and SQLite recovery from a scheduled backup after disk loss. The retained v1 release also passed three distinct drills. An isolated copy served two completed jobs. The live handover preserved a third job acknowledged on v2 and processed a fourth on v1. A separate historical restore served the single job present in the pre-migration snapshot while the enrolled counter served all four. The [homelab](DICTIONARY.md#homelab) also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
 
 **Proven** means the stated observation was recorded in the environment identified in the row or section. **Pending** means the stated pass condition still needs to be observed. When a pending scenario passes, update its status with the tested revision, run ID, and evidence location. Keep private reports in operator state.
 
@@ -93,7 +93,15 @@ On 2026-12-04, workstation operation `run-2iX5wodhqH` used controller `6849fc9`.
 | Before v1 started writing | The replacement booted retained v1 `5bacbe53` with both writers fenced. The recovered schema matched the original v1 definition. A readback of its SQLite file matched the converted payload byte for byte and contained IDs 1–3 complete. |
 | Live handover | The enrolled endpoint kept its SSH port and host pin. Both v1 services served the three jobs on disk `counter-ffc226e72ab2`. The controller appended the v1 acceptance receipt and cleared its hold. A new request on v1 created job 4. After reboot, independent pinned SSH, HTTP and SQLite checks found IDs 1–4 complete under schema 1. The archived v2 disk was absent from all live and saved domain definitions. |
 
-The private evidence comprises `reports/counter-authoritative-v1-01/progress.json`, `operations/run-2iX5wodhqH/counter-acceptance.json`, and the independent reads in `reports/counter-handovers-independent-6O2hlAOk/{handover,handover-files}.json`. The historical one-job restore is the next separate drill. [Operator handoff](../PROGRESS.homelab.md#fresh-session)
+The private evidence comprises `reports/counter-authoritative-v1-01/progress.json`, `operations/run-2iX5wodhqH/counter-acceptance.json`, and the independent reads in `reports/counter-handovers-independent-6O2hlAOk/{handover,handover-files}.json`. [Operator handoff](../PROGRESS.homelab.md#fresh-session)
+
+#### Restore the historical one-job snapshot on v1 — Proven
+
+**Pass condition.** Restore the original pre-migration SQLite file to a separate v1 disk. Before either writer starts, verify the restored bytes, schema and job. Check that the isolated endpoint serves exactly one completed job while the enrolled target continues to serve its four completed jobs.
+
+On 2026-12-04, controller `8d68567`, operation `run-ucXtbFfXRm`, booted retained v1 `5bacbe53` on isolated disk `counter-e04efa0b70fd`. The fenced file matched the original `operations/run-zp8R129vQO/pre-migration.sqlite3` byte for byte (SHA-256 `03007800c3b55bfa53ae34344cddce28c4e9f6a705a64bcedfcfad4a64fb8d8a`). Independent SQLite checks found schema 1, integrity OK and only job 1 complete. With both v1 services running, two HTTP reads returned (1,1). Simultaneous reads of the enrolled v1 endpoint returned (4,4). The guests had distinct domain UUIDs, disk serials, host image inodes and SSH pins.
+
+Parking operation `run-fr6YV37beF` shut down the isolated guest. The verifier confirmed its transient domain was absent and its overlay retained. The enrolled counter kept its release receipt, disk, boot, processes and four completed rows. Private evidence is in `operations/run-ucXtbFfXRm/historical-restore.json`, `operations/run-fr6YV37beF/historical-park.json` and `reports/counter-handovers-independent-6O2hlAOk/{historical,after-parking}.json`. [Operator handoff](../PROGRESS.homelab.md#fresh-session)
 
 ### 4. Recover SQLite after disk loss — Proven
 

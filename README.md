@@ -54,8 +54,10 @@ Its web service and worker served both completed jobs from a copy of the
 v2 database converted to schema 1. The operator parked that copy, then
 handed the enrolled endpoint back to v1 using a final export from v2.
 The replacement preserved a third job acknowledged by v2, accepted a
-fourth job on v1, and served all four after reboot.
-[V1 handover evidence](docs/homelab-scenarios.md#hand-the-live-counter-back-to-v1--proven)
+fourth job on v1, and served all four after reboot. A separate restore
+of the historical snapshot served just the first job while the enrolled
+counter served all four. The operator parked the historical copy.
+[Live handover](docs/homelab-scenarios.md#hand-the-live-counter-back-to-v1--proven) · [Historical restore](docs/homelab-scenarios.md#restore-the-historical-one-job-snapshot-on-v1--proven)
 
 Start with the [checkpoint](PROGRESS.homelab.md) for accepted releases,
 serving disks and retained recovery material. The plan contains the

@@ -27,7 +27,7 @@ Start here to discover global documentation.
 ## Homelab
 
 - [Homelab Infrastructure Scenario Catalog](homelab-scenarios.md) — Preparation, pass conditions, and evidence for homelab infrastructure tests and persistent counter rehearsals.
-  **Read when:** Checking homelab acceptance evidence, preparing a repeat rehearsal, verifying SQLite recovery after disk loss, or checking an isolated v1 restore or authoritative v2-to-v1 handover.
+  **Read when:** Checking homelab acceptance evidence, preparing a repeat rehearsal, verifying SQLite recovery after disk loss, or looking up the live counter handover and the isolated two-job or historical one-job restores.
   **Tags:** homelab, infrastructure, acceptance, recovery
 
 ## Areas

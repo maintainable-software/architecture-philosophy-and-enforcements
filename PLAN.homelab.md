@@ -8,7 +8,7 @@ Build a reusable, locally operated delivery system on **`nixos-project-setup`**.
 
 **Persistent GitLab deployment passed on 2026-12-03.** The workstation installed the GitLab HTTP fixture on its own test VM at `bd2e8fd0`. [GitLab job #516838](https://gitlab.interactive-pioneers.com/jgsalomon/test-project/-/jobs/516838) rehearsed the upgrade to `9917d03c` and confirmed disposable cleanup. The operator then promoted that exact commit to the same persistent disk. Independent pinned HTTPS returned 200 and the full new SHA. The [checkpoint](PROGRESS.homelab.md) records the release evidence. Use the [deployment runbook](#persistent-gitlab-http-deployment) for a subsequent release.
 
-**All four persistent counter rehearsals passed on 2026-12-04.** The three enrolled targets demonstrated v2 migration, recovery from partial activation, refusal of an incompatible rollback and SQLite recovery after disk loss. An isolated v1 copy served both jobs from the original v2 counter and was parked. A subsequent live handover preserved a third job acknowledged on v2, then accepted and completed a fourth job on the new authoritative v1 disk. [Scenario results](docs/homelab-scenarios.md#persistent-counter-rehearsals) · [V1 recovery and handover](#returning-the-original-counter-to-v1)
+**All four persistent counter rehearsals passed on 2026-12-04.** The three enrolled targets demonstrated v2 migration, recovery from partial activation, refusal of an incompatible rollback and SQLite recovery after disk loss. An isolated v1 copy served both jobs from the original v2 counter and was parked. A subsequent live handover preserved a third job acknowledged on v2, then accepted and completed a fourth job on the new authoritative v1 disk. A separate historical restore served the single job present in the original snapshot while the enrolled endpoint served all four. [Scenario results](docs/homelab-scenarios.md#persistent-counter-rehearsals) · [V1 recovery and handover](#returning-the-original-counter-to-v1)
 
 [Machine roles](#machines-network-and-state) · [Workload contract and test fixtures](#workload-contract-and-test-fixtures) · [Release policy](#release-policy) · [Implementation milestones](#implementation-milestones) · [Operator commands](#operator-commands) · [Full local acceptance run](#full-local-acceptance-run) · [Persistent counter rehearsals](#persistent-counter-rehearsals) · [Counter app](#counter-app)
 
@@ -797,7 +797,7 @@ The retained v1 release (`5bacbe53`) requires schema 1. During scenario 3, the o
 
 | Desired result | Procedure and status |
 |---|---|
-| **Run v1 with the data it last served** | **Untested end to end.** Install retained v1 on a separate disk with both services fenced and restore `operations/run-zp8R129vQO/pre-migration.sqlite3`. Expect job 1 complete at **(1,1)**. Job 2 was acknowledged after that snapshot. |
+| **Inspect v1 with its historical data** | The [historical snapshot restore](#restore-the-historical-one-job-snapshot) reproduced the original pre-migration SQLite file on a separate disk. V1 served job 1 complete at (1,1). The enrolled v1 continued to serve all four completed jobs. |
 | **Inspect an isolated v1 copy of the two acknowledged jobs** | The rehearsal below recovered both completed IDs on its own disk while v2 continued serving. |
 | **Hand the enrolled endpoint back to v1 with current data** | The [live handover](#authoritative-v1-handover) transferred all three jobs present at the final v2 fence. V1 then accepted job 4, which survived reboot. |
 
@@ -854,3 +854,27 @@ just smoke counter 5bacbe5386ec24f7e80bf22448fab12d7571ab94
 ```
 
 Keep the private `handover.py`, its `progress.json`, the converted database, the referenced journal directories, and the archived v2 enrollment under `$handover/original/`. The saved `original-domain.xml` refers to the historical enrollment path, which now holds the live v1 disk. The source and replacement share their enrolled SSH key and forwarded port. Keep the source detached and its systemd masks in place. The independent recovery kit is under `recovery/counter/` in operator state.
+
+##### Restore the historical one-job snapshot
+
+On controller `8d68567`, workstation run `run-ucXtbFfXRm` restored `operations/run-zp8R129vQO/pre-migration.sqlite3` on isolated disk `counter-e04efa0b70fd`. The two v1 writers were fenced while the file read back from the guest matched the historical snapshot byte for byte. After startup, SQLite showed schema 1 with only job 1 complete. Two direct HTTP reads returned (1,1). The enrolled v1 endpoint served (4,4) on the same boot throughout. Independent results are in `reports/counter-handovers-independent-6O2hlAOk/historical.json` under operator state.
+
+To repeat, use a fresh rehearsal ID inside `nix develop` on the workstation. The procedure requires the original v1 and v2 acceptance records in the counter's history, their verified journal receipts, the retained v1 Nix outputs and the original snapshot. The enrolled counter must be settled on that v1 release with its first two jobs complete. The before/after comparison expects a quiet endpoint while the separate guest runs. The guest preflight requires 5632 MiB available RAM and 20 GiB free under the allocation directory.
+
+```sh
+lab_state="${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab"
+driver="$lab_state/reports/counter-historical-20261204/restore.py"
+id="history-$(date -u +%Y%m%dT%H%M%SZ)"
+bash scripts/homelab-operation.sh status
+just release-status counter | jq '{status, hold, revision: .accepted.artifact.revision, database: .serving.observed.database}'
+bash scripts/homelab-operation.sh run counter-historical-restore \
+  "Restore the one-job v1 snapshot on an isolated disk for $id" python3 -B "$driver" restore "$id"
+drill="$lab_state/counter/v1-historical-rehearsals/$id"
+jq '{disk, database, evidence}' "$drill/verified.json"
+bash scripts/homelab-operation.sh run counter-historical-park \
+  "Park the verified historical disk for $id" python3 -B "$driver" park "$id"
+jq '{domain_absent: .park.domain_absent, disk_retained: .park.disk_retained, disk: .park.disk.disk_serial}' \
+  "$(jq -er .evidence "$drill/parked.json")"
+```
+
+Run `run-fr6YV37beF` parked rehearsal `history-01` and verified that its transient domain disappeared and its identified disk remained. Keep the allocation under `counter/v1-historical-rehearsals/history-01/`, including its overlay, installer backing image root, SSH identity and receipts. Preserve the private restore driver, the historical snapshot and both operation directories referenced by the receipts.
