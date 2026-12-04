@@ -17,7 +17,7 @@ baseline and the choices each adopting repository makes. The
 [process status](process/_status.md) records the active documentation workflow.
 Both areas use the [repository dictionary](DICTIONARY.md). The root index also
 links directly to the [homelab scenario catalog](homelab-scenarios.md), which
-records proven and pending infrastructure rehearsals.
+records pass conditions, observed results and evidence locations.
 
 The bundle declares OKF v0.2 in the root index. Each area maintains an
 `index.md` with reading conditions and a `README.md` for orientation. Index

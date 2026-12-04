@@ -42,16 +42,18 @@ maintain a parallel generic boundary graph.
 
 ## NixOS homelab
 
-The `nixos-project-setup` branch also contains a NixOS delivery lab. Start with
-the [implementation checkpoint](PROGRESS.homelab.md) for each target’s accepted
-release and the next rehearsal. The two persistent counter VMs have separate
-histories. The original `counter` verified migration to v2 and refusal of an
-incompatible rollback. Its runbook explains [how v1 could serve again and which
-jobs each recovery option would preserve](PLAN.homelab.md#returning-the-original-counter-to-v1).
-The `counter-partial` VM rehearsed recovery from an interrupted upgrade.
-The [operator runbook](PLAN.homelab.md#operator-commands) lists the commands.
-The [scenario catalog](docs/homelab-scenarios.md) records the pass conditions
-and evidence.
+The `nixos-project-setup` branch hosts a local NixOS delivery lab. Its three
+persistent counter VMs passed all four release and recovery rehearsals. The
+original `counter` migrated to v2 and refused an incompatible rollback. `counter-partial`
+recovered from an interrupted upgrade. `counter-recovery` restored a scheduled
+SQLite backup onto a blank disk and completed a pending job that stayed
+complete after reboot. [Scenario catalog](docs/homelab-scenarios.md)
+
+Start with the [checkpoint](PROGRESS.homelab.md) for accepted releases,
+serving disks and retained recovery material. The plan contains the
+[operator commands](PLAN.homelab.md#operator-commands), the
+[SQLite disk-loss runbook](PLAN.homelab.md#recover-the-counter-from-a-scheduled-sqlite-backup)
+and the [untested options for returning the original counter to v1](PLAN.homelab.md#returning-the-original-counter-to-v1).
 
 ## Dependency
 

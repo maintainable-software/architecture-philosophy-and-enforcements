@@ -27,7 +27,7 @@ The [homelab scenario catalog](homelab-scenarios.md) records what each
 rehearsal proves and where to find the operator’s evidence. Its companion
 [plan](../PLAN.homelab.md) contains the runbooks, and the
 [checkpoint](../PROGRESS.homelab.md) identifies each target’s accepted
-release, the disk retained for the next rehearsal, and the next action.
+release, serving disk and retained recovery material.
 
 The two areas and the catalog belong to the [OKF v0.2 bundle](DICTIONARY.md#okf-bundle).
 The [root index](index.md) leads to shared resources and the area indexes.

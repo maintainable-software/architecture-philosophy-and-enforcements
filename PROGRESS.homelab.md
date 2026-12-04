@@ -6,7 +6,7 @@ Use this checkpoint on `nixos-project-setup` with the [implementation plan](PLAN
 |---|---|
 | Current step | **All four persistent counter rehearsals passed on 2026-12-04.** [Scenario 4 observations](docs/homelab-scenarios.md#4-recover-sqlite-after-disk-loss--proven) |
 | Last verified result | Restore `run-rY9YP4YC57` on `71b8ae6` recovered scheduled snapshot `0d333e4ff8b9d4b7172d7dd601a4fcf628f328045832be6c59d07c16b400717e` to blank disk `counter-2cd703d592f1`. Its fenced SQLite readback matched the source jobs at (2,1). Final run `run-6ddxJgmKWn` on `9219274` observed job 2 complete, rebooted the replacement, verified both IDs complete at (2,2) and recorded its acceptance. Snapshot age at outage was 71.5 s and time to usable service was 153.6 s. |
-| Work in progress | All three counter targets reported `ready` at (2,2). `counter-recovery` now serves v1 `ea54cab4` from the replacement. Its source disk `counter-ddba7275915e` is archived and detached. The workstation recovery timer is disabled. The original `counter` still serves authoritative v2 with two completed jobs, and its historical v1 snapshot contains job 1. The two [v1 recovery options](PLAN.homelab.md#returning-the-original-counter-to-v1) remain untested. `counter-partial` retains its independent v2 disk. The loopback workstation demo has separate state. |
+| Work in progress | All three counter targets reported `ready` at (2,2). The [handoff below](#fresh-session) identifies their serving releases and disks. The original `counter` retains authoritative v2 state. Its two [v1 recovery options](PLAN.homelab.md#returning-the-original-counter-to-v1) remain untested. The workstation demo has separate state on loopback port 8080. |
 | Decisions and blockers | **M6 is parked on the original app disk.** Handback `run-Momp3QZejq` independently read back format-2 snapshot `1efc08e07f6c78d723f8ceaeb097235ffb42d44a20ecbfb643e31fd90dc621fb` before returning the app to the retained M5 release. Its format-2 writer fence belongs to that run. The matching M6 release record is archived as `parked-m6-release.json` beside `handback.json`. After the GitLab upgrade, the enrolled app still ran its accepted local release `2d2d05046439660c024c21a6d8f70758939ff7a5` on its prior boot. Its release controller has no pending operation or promotion hold. The M6 recovery evidence remains in `~/.local/state/nixos-homelab/reports/m6-acceptance-xoVcKaRy/INDEX.md`. |
 | Next action | The planned persistent counter rehearsals are complete. Preserve the three enrolled disks, archived recovery source, private release records and workstation recovery kit. See the [disk-loss runbook](PLAN.homelab.md#recover-the-counter-from-a-scheduled-sqlite-backup) for recovery operations. |
 
@@ -16,7 +16,13 @@ For each update, distinguish implementation present, checks passed, and behavior
 
 The local lab has passed acceptance. When starting further work, reconcile the requested target and scope with this checkpoint, Git, the operation journal and the live lab.
 
-For the counters, open `nix develop` and run `just release-status` for `counter`, `counter-partial` and `counter-recovery`. During a disk-loss rehearsal use `just recovery-status counter-recovery` to inspect the recorded phase and current domain mappings. On a settled target it reports the boot, both services and current counts. During a pending promotion, compare the live disk and boot with the recorded phase and hold. Check the workstation journal with `bash scripts/homelab-operation.sh status`. The [counter runbook](PLAN.homelab.md#promote-a-persistent-counter-release) covers qualification, promotion, and interrupted operations.
+Inside `nix develop`, check the workstation [operation journal](docs/DICTIONARY.md#operation-journal) with `bash scripts/homelab-operation.sh status`. At handoff its latest run was `run-6ddxJgmKWn`, verified with the local lock free. Run `just release-status TARGET` for each of the three targets below to compare the accepted release with the live boot, both services and current counts. During a disk-loss rehearsal, `just recovery-status counter-recovery` reports the saved phase and current libvirt disk mappings even while the writers are fenced. [Counter release runbook](PLAN.homelab.md#promote-a-persistent-counter-release)
+
+| Target | Last verified release and disk | Handoff |
+|---|---|---|
+| `counter` | v2 `0773865c` on `counter-cc10c539433e` | Jobs 1 and 2 complete. The retained v1 snapshot contains job 1. |
+| `counter-partial` | v2 `390e57c1` on `counter-e3ab6078e06f` | The interrupted promotion was reconciled. Both jobs are complete. |
+| `counter-recovery` | v1 `ea54cab4` on `counter-2cd703d592f1` | Recovery phase `complete`, both jobs complete, release hold cleared. Source disk `counter-ddba7275915e` is archived and detached. The backup timer is disabled. |
 
 The retained records below are relative to `${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab/`.
 
@@ -29,7 +35,8 @@ The retained records below are relative to `${XDG_STATE_HOME:-$HOME/.local/state
 | Scenario 3 verified refusal, independent before/after readbacks and repeated smoke | `operations/run-XostPUBOyY/counter-rollback.json` and `reports/counter-rollback-oezWKNIX/verification.json` |
 | Independent readbacks before, during and after recovery of the pending counter job | `reports/counter-partial-fuFtaMf1/verification.json` |
 | Held v2 promotion, schema-1 snapshot, and v2 acceptance after recovery | `operations/run-z0ghFsM6b7/counter-partial-activation.json`, `operations/run-z0ghFsM6b7/pre-migration.sqlite3` and `operations/run-e5z0ZwNLCT/counter-acceptance.json` |
-| Scenario 4 scheduled snapshot, independent source and replacement reads, timing and final accepted disk | `reports/counter-recovery-816d5294/verification.json` and `operations/run-6ddxJgmKWn/counter-recovery.json` |
+| Scenario 4 independent source, snapshot, fenced replacement and post-reboot observations | `reports/counter-recovery-816d5294/verification.json` indexes the four readbacks, their hashes, qualification and operation IDs, and measured times. |
+| Scenario 4 accepted replacement | `operations/run-6ddxJgmKWn/counter-recovery.json` records the recovery. `counter-recovery/releases/counter-recovery/state.json` records the accepted disk and refers to `operations/run-6ddxJgmKWn/counter-acceptance.json`. |
 | Lab M1–M6 and all seven local acceptance cases | `reports/local-acceptance-ayyWPukA/INDEX.md` |
 | Counter app browser and disposable VM acceptance | `reports/counter-app-y7ApI2h8/` |
 
@@ -38,6 +45,12 @@ The retained records below are relative to `${XDG_STATE_HOME:-$HOME/.local/state
 Scenario 2 used `partial-v1-01` and `partial-v2-01`. The workstation suite at `5409ad1` ran 318 Python tests with 17 skipped and passed all 39 Node tests. Each disposable fresh install ran 318 Python tests with 18 skipped. The qualification reports include the browser suite, scanner results and teardown evidence.
 
 The scenario 3 controller suite ran 321 Python tests with 17 skipped. All 39 Node tests passed. Workstation test logs are in `reports/counter-rollback-oezWKNIX/`.
+
+**Scenario 4 recovery material.** In these paths, `<snapshot-id>` is the full ID in **Last verified result**. The private kit at `recovery/counter-recovery/` contains the scheduled payload and manifest under `snapshots/<snapshot-id>/` and the saved enrollment and installer image reference under `enrollment-<source-domain-uuid>/`. The current enrollment is `counter-recovery/persistent/`. Keep its private release repository, artifact roots and release history with the kit.
+
+The rehearsal directory `counter-recovery/recoveries/<snapshot-id>/` holds `progress.json`, the detached source enrollment in `original/`, and the saved `original-domain.xml`. That XML contains the pre-recovery path `persistent/assets/system.qcow2`, which now names the accepted replacement. Use the XML as historical evidence. The archived source image is `original/assets/system.qcow2` within the rehearsal directory.
+
+The first timer disable attempt, `run-huVL4yJUKQ`, removed the running timer's unit link and systemd reported `failed/resources`. The scheduled backup had already succeeded. The operator reconciled the disable attempt as `incomplete`. With the stop-before-unlink fix in `71b8ae6`, a fresh enable/disable cycle ended in verified run `run-j0OsyxlMMv` with both timer and service inactive before source shutdown.
 
 Scenario 4 used `recovery-v1-01`. At controller `9219274`, the workstation ran 331 Python tests with 17 skipped and passed all 39 Node tests. Operation-journal checks and skill synchronization passed. The log is `reports/counter-recovery-816d5294/9219274-regression.log`.
 

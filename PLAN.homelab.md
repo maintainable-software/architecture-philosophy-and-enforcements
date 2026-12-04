@@ -199,7 +199,8 @@ The table describes the enrolled lab. The [counter runbook](#promote-a-persisten
 | `just qualify TARGET REV RUN_ID` · `just cleanup RUN_ID` | Allocate, run the full suite including the selected workload's checks, keep evidence outside the allocation and verify destruction. Retried cleanup acts only on that run. |
 | `just deploy TARGET REV` · `just promote TARGET REV RUN_ID` | Deploy activates an exact system generation. Promote is the release-policy entry point that rechecks main, baseline and evidence, tags, deploys, runs smoke and records the outcome. CI-facing callers receive only the authority for their role. |
 | `just release-status TARGET` · `just smoke TARGET EXPECTED_REV` | Read-only observations of recorded, serving and booted revisions and workload-specific readiness. Mismatch exits nonzero. Neither action can activate, restart or repair a target. |
-| `just backup TARGET` · `just restore TARGET REV SNAPSHOT` · `just test-recovery lab REV SNAPSHOT` | Record a complete snapshot, restore the compatible system and declared state to an empty replacement, and exercise an isolated drill with verified handback. |
+| `just backup lab` · `just restore lab REV SNAPSHOT` · `just test-recovery lab REV SNAPSHOT` | Back up the enrolled file fixture to Restic. Restore its snapshot to a prepared blank disk. The full M6 drill also verifies handback. |
+| `just counter-backup-timer enable` · `just backup-snapshots counter-recovery` · `just restore counter-recovery REV SNAPSHOT [--hold]` | Schedule and list verified SQLite backups on the workstation. Counter restore allocates its own blank disk and keeps the accepted replacement serving. [Disk-loss runbook](#recover-the-counter-from-a-scheduled-sqlite-backup) |
 | `just rollback-previous TARGET` | Manual recovery under the target lock. Resolve the appropriate accepted release from history and current state, verify compatibility, activate it, smoke-test and record the result. If state is incompatible, retain the hold and use the explicit recovery procedure. |
 
 ### Disposable qualification
@@ -714,7 +715,7 @@ Qualification runs the repository suite in a disposable guest, executes the pack
 
 Promotion verifies the retained system and package NAR hashes and creates the immutable `release/TARGET/FULL_SHA` tag. Before the v2 migration, the controller sets the [writer fence](docs/DICTIONARY.md#writer-fence), stops both v1 services, and verifies that the external SQLite backup contains the original completed job. It verifies the original disk, the booted system and the package used by both running processes. It advances acceptance only after two HTTP reads agree with the SQLite counts and a separate query confirms the expected schema and job IDs. The original promotion’s journal directory holds `pre-migration.sqlite3`. The release history in `$counter_state/releases/$target/state.json` links to `operations/run-…/counter-acceptance.json`. Each acceptance records the qualification ID and report hash. The controller binds the bare repository to its path, device and inode. Preserve that repository, the retained outputs in `$counter_state/artifacts/`, the enrolled disk and SSH credentials in `$counter_state/persistent/`, and the private qualification, release and journal records.
 
-**Recover an interrupted operation.** Select `target=counter` or `target=counter-partial` for the affected disk. Inspect the workstation journal and `just release-status "$target"`. If the journal shows `started` or `needs-reconciliation`, establish the live outcome and follow the [journal reconciliation procedure](#operator-commands) first. Journal reconciliation records what happened. Release reconciliation continues the recorded deployment.
+**Recover an interrupted promotion.** Set `target` to the affected counter enrollment. Inspect the workstation journal and `just release-status "$target"`. If the journal shows `started` or `needs-reconciliation`, establish the live outcome and follow the [journal reconciliation procedure](#operator-commands) first. Journal reconciliation records what happened. Release reconciliation continues the recorded promotion. An interrupted disk replacement uses the [restore procedure](#recover-the-counter-from-a-scheduled-sqlite-backup).
 
 For a disposable qualification, `just counter-cleanup "$qualification_id" "$target"` verifies teardown of that target’s recorded disposable allocations. Omitting the target selects `counter`. A successful qualification ID can be reused with matching inputs. After an incomplete or failed qualification, use a fresh ID. For a persistent promotion, read `.pending.phase` and `.hold.reason`. The state file is `$lab_state/$target/releases/$target/state.json`.
 
@@ -731,27 +732,50 @@ During a pending promotion, replaying `just promote "$target" "$revision" "$qual
 
 #### Recover the counter from a scheduled SQLite backup
 
-Use a fresh `counter-recovery` allocation and a qualified, accepted v1 release. First promotion seeds one completed job. The workstation timer uses pinned SSH and SQLite's online backup API to save a consistent database in the private operator recovery kit. The kit, release artifacts and bootstrap image must be available independently of the VM's disk. These commands exercise loss of that guest disk.
+The [completed rehearsal](docs/homelab-scenarios.md#4-recover-sqlite-after-disk-loss--proven) left `counter-recovery` serving v1 with two completed jobs. To inspect that enrollment, run `just recovery-status counter-recovery` and `just release-status counter-recovery`.
+
+The steps below start on a fresh enrollment. Use `target=counter-recovery` in the [private repository preparation and v1 promotion](#promote-a-persistent-counter-release), stopping after v1 smoke. First promotion seeds one completed job. The rehearsal requires the original VM to be reachable for its pre-outage checks and the workstation to retain its private state and qualified Nix outputs throughout.
 
 ```sh
 lab_state="${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab"
-revision=$(jq -er '.accepted.artifact.revision' "$lab_state/counter-recovery/releases/counter-recovery/state.json")
+counter_state="$lab_state/counter-recovery"
+kit="$lab_state/recovery/counter-recovery"
+revision=$(jq -er '.accepted.artifact | select(.schema == 1) | .revision' \
+  "$counter_state/releases/counter-recovery/state.json")
 just counter-recovery-seed
 just counter-backup-timer enable
 systemctl --user list-timers homelab-counter-recovery-backup.timer
 just backup-snapshots counter-recovery
 ```
 
-The seed command holds the worker, submits the second click through the web service and records the two job IDs at (2,1) in `counter-recovery/drill-seed.json`. Let the minutely calendar timer fire. Compare the listed snapshot with the recorded rows, release and capture time. Set `snapshot` to its full ID. The backup manifest includes the systemd invocation and the workstation backup operation. The private payload and manifest are under `recovery/counter-recovery/snapshots/$snapshot/` in operator state.
+The seed command holds the worker, submits the second click and records both IDs at (2,1). The minutely workstation timer takes an online SQLite backup over pinned SSH. Once a scheduled capture appears, select the latest snapshot matching the seed. Compare its disk serial and boot ID with the seed record before disabling the timer.
+
+```sh
+seed="$counter_state/drill-seed.json"
+snapshot=$(just backup-snapshots counter-recovery | jq -er --slurpfile seed "$seed" '
+  map(select(.revision == $seed[0].revision and .database == $seed[0].database)) | last.snapshot_id')
+python3 scripts/homelab_counter_backup.py verify "$snapshot" | jq -e --slurpfile seed "$seed" '
+  select(.disk.disk_serial == $seed[0].identity.disk_serial and .boot_id == $seed[0].boot_id)
+  | {snapshot_id, captured_at, invocation, operation, database}'
+```
+
+Proceed when verification prints the expected snapshot. The manifest binds its ID to the payload checksum, accepted release, source identity and timer invocation. Restore also checks the backup's verified journal receipt. Disabling the schedule waits for an active capture, then stops the timer before unlinking it. Both timer and service must be inactive at restore.
 
 ```sh
 just counter-backup-timer disable
-python3 scripts/homelab_counter_backup.py verify "$snapshot"
 just restore counter-recovery "$revision" "$snapshot" --hold
 just recovery-status counter-recovery
 ```
 
-Restore fences the source writers, checks for newer acknowledged work, detaches the source disk and preserves its enrollment. It checks every extent of the newly allocated disk for zero data, installs the matching release and verifies the restored SQLite file with both services fenced. At this point an independent read must find the same two IDs and completion flags as the scheduled backup. The timer stays disabled throughout restore.
+Restore rechecks the accepted release, original disk and boot, then fences the source writers and verifies that the acknowledged rows still match the scheduled snapshot. It detaches the source, verifies zero data across the blank replacement and installs the qualified release. At `restored-fenced`, `recovery-status` shows the recorded phase alongside current libvirt mappings. Check that the original domain is absent and the replacement serial is attached. Inspect the replacement's pre-write readback before resuming.
+
+```sh
+drill="$counter_state/recoveries/$snapshot"
+jq '{phase, replacement: .restored_identity.disk_serial, restored: .restored.database}' "$drill/progress.json"
+cmp -- "$(jq -er '.restored.path' "$drill/progress.json")" "$kit/snapshots/$snapshot/counter.sqlite3"
+```
+
+The byte comparison uses the database read back from the replacement. For an independent live check at the hold, use its pinned SSH enrollment to verify both counter services are inactive with zero PIDs and zero start timestamps. Check SQLite integrity and the two job IDs and flags against the verified manifest. The [scenario evidence](docs/homelab-scenarios.md#4-recover-sqlite-after-disk-loss--proven) identifies the retained readbacks.
 
 ```sh
 just restore counter-recovery "$revision" "$snapshot"
@@ -759,7 +783,9 @@ just release-status counter-recovery
 just smoke counter-recovery "$revision"
 ```
 
-The second restore command starts the services, observes the pending job finish, reboots the replacement and checks the same two completed jobs. It records snapshot age and time to usable service, then updates the accepted disk identity. After an interruption inspect the [operation journal](#operator-commands), recovery status and the named snapshot's progress under `counter-recovery/recoveries/`. Reconcile the journal against the actual disk and guest before retrying with the same revision and snapshot.
+The second restore starts both services, verifies that the pending job finishes and checks the same two IDs after reboot. It records snapshot age and time to usable service, then updates the accepted disk identity. Keep the replacement enrolled and the source offline under `$drill/original/`. They share the root filesystem UUID, trusted SSH identity and forwarded ports. Preserve `original-domain.xml` and `progress.json` in the drill directory, the snapshot payload and manifest, and `$kit/enrollment-<original-domain-UUID>/` with its private credentials, seed media and Nix GC root for the installer. The rehearsal leaves the timer disabled.
+
+After an interruption, inspect the [operation journal](#operator-commands) and `just recovery-status counter-recovery`. Reconcile any unresolved journal entry against the live domain and disk. Retry with the same release and snapshot. Use `--hold` to stop at the fenced inspection. From `starting-services` or `reboot-requested`, resume without it. After acceptance, replaying the same restore verifies the saved report and runs read-only smoke. To repeat the entire rehearsal while preserving this enrollment, use an independent lab with a free `counter-recovery` domain name and a fresh private target directory.
 
 #### Returning the original counter to v1
 

@@ -302,7 +302,8 @@ The [counter targets](#counter-target) use this workstation journal for
 qualification, promotion, cleanup and release reconciliation. A verified
 journal entry records the observed effect of that command. For example, a
 promotion can successfully establish a [promotion hold](#promotion-hold)
-while the previous release remains accepted.
+while the previous release remains accepted. For `counter-recovery`, the
+journal records the timer-triggered backup and each restore command.
 The [GitLab test target](#gitlab-test-target) keeps its journal under the
 runner's private controller state directory.
 An interrupted run goes through [reconciliation](#reconciliation).
@@ -367,7 +368,7 @@ restore matching identities and credentials with
 `just enroll lab --recover --recovery-kit /absolute/path/to/kit`.
 For data recovery, the workstation also holds a backup recovery kit with access
 to the encrypted Restic repository. The [homelab](#homelab) used it to restore
-fixture records from a scheduled snapshot onto a blank disk and verify their checksum.
+fixture records from a [scheduled snapshot](#scheduled-snapshot) onto a blank disk and verify their checksum.
 For the [counter target](#counter-target) disk-loss rehearsal, the private
 workstation kit holds timer-created SQLite snapshots, enrollment material and
 a reference that retains the pristine installation image in the Nix store.
@@ -383,6 +384,15 @@ counter's HTTP `revision` field identifies the running package by its Nix
 store path. The deployment commands can come from their
 own revision. For example, command revision C fixed activation of OS
 candidate B, so the app server booted B.
+
+### Scheduled Snapshot
+
+A recoverable copy of workload state captured when its normal backup timer
+fires. On `counter-recovery`, the snapshot ID is a hash of the manifest
+fields, which identify the source disk, accepted release, capture time and
+timer invocation. A separate checksum identifies the SQLite file's bytes.
+`just backup-snapshots counter-recovery` verifies the snapshots in the
+[recovery kit](#recovery-kit) and lists their IDs and job rows.
 
 ### Skill
 
@@ -406,12 +416,12 @@ Claude skills. Commit it together with the generated skill directories.
 
 ### Worker Hold
 
-A durable marker on a [counter target](#counter-target) that keeps the
-worker stopped across the v1-to-v2 boot. The web service can accept a job
-under v1 and serve its pending state under v2. After verifying the partial
-deployment, the controller removes the marker and starts the v2 worker. The
-separate v1 [writer fence](#writer-fence) continues to protect the migrated
-database from both old services.
+A durable marker on a [counter target](#counter-target) that keeps the worker
+stopped across reboots. The web service can still acknowledge jobs.
+`counter-partial` uses the hold across an upgrade until the controller can
+verify the v2 deployment and start its worker. The v1 [writer fence](#writer-fence)
+continues to protect the migrated database after the worker resumes. On `counter-recovery`, the hold
+keeps the second job pending while the timer takes a [scheduled snapshot](#scheduled-snapshot).
 
 ### Workspace
 
@@ -422,11 +432,12 @@ monorepo each declared package or application has its own entry.
 
 ### Writer Fence
 
-A control that prevents an application from changing persistent data while
-the operator backs it up or migrates it. For the [counter target](#counter-target),
-the controller sets a durable marker and stops the v1 web and worker services.
-Both v1 units check the marker before starting, including after a reboot.
-[Counter promotion rehearsal](homelab-scenarios.md#persistent-counter-rehearsals)
+A control that prevents an application from changing persistent data during
+a cutover, migration or restore. On a [counter target](#counter-target), both
+v1 services check a durable marker before starting, including after a reboot.
+During disk recovery, the controller fences the source before detaching it
+and puts a fence on the replacement before its first v1 boot. The replacement
+can then be inspected before either service writes. [SQLite disk-loss rehearsal](homelab-scenarios.md#4-recover-sqlite-after-disk-loss--proven)
 
 ## Meta And Internal Terms
 
