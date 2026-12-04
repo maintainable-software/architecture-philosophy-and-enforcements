@@ -49,11 +49,17 @@ recovered from an interrupted upgrade. `counter-recovery` restored a scheduled
 SQLite backup onto a blank disk and completed a pending job that stayed
 complete after reboot. [Scenario catalog](docs/homelab-scenarios.md)
 
+After the rollback refusal, a separate VM booted the retained v1 release.
+Its web service and worker served both completed jobs from a copy of the
+v2 database converted to schema 1. The original disk stayed authoritative
+on v2. The operator then shut down the rehearsal VM and retained its disk.
+[V1 recovery evidence](docs/homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
+
 Start with the [checkpoint](PROGRESS.homelab.md) for accepted releases,
 serving disks and retained recovery material. The plan contains the
 [operator commands](PLAN.homelab.md#operator-commands), the
 [SQLite disk-loss runbook](PLAN.homelab.md#recover-the-counter-from-a-scheduled-sqlite-backup)
-and the [untested options for returning the original counter to v1](PLAN.homelab.md#returning-the-original-counter-to-v1).
+and the [runbook for recovering both jobs on v1](PLAN.homelab.md#returning-the-original-counter-to-v1).
 
 ## Dependency
 

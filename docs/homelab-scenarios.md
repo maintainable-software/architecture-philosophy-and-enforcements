@@ -11,7 +11,7 @@ tags:
 
 # Homelab Infrastructure Scenario Catalog
 
-**All four persistent counter rehearsals passed.** The original VM promoted v2 and refused rollback to v1 after a second write. A separate VM recovered from partial activation. A third VM recovered SQLite from a scheduled backup after its source disk was detached. As of 2026-12-04, the [homelab](DICTIONARY.md#homelab) has also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
+**All four planned persistent counter rehearsals passed on 2026-12-04.** They covered v2 promotion, recovery from partial activation, refusal of an incompatible rollback, and SQLite recovery from a scheduled backup after disk loss. In a follow-up to the refused rollback, the retained v1 web and worker served both acknowledged jobs from a separate disk while v2 remained authoritative. The [homelab](DICTIONARY.md#homelab) also passed milestones M1–M6, all seven local acceptance cases, and a separate GitLab HTTP deployment. [Implementation checkpoint](../PROGRESS.homelab.md) · [Local acceptance criteria](../PLAN.homelab.md#full-local-acceptance-run)
 
 **Proven** means the stated observation was recorded in the environment identified in the row or section. **Pending** means the stated pass condition still needs to be observed. When a pending scenario passes, update its status with the tested revision, run ID, and evidence location. Keep private reports in operator state.
 
@@ -69,11 +69,17 @@ Independent reads before and after the request matched on the boot ID, system pr
 
 #### Recover both completed jobs on the retained v1 release — Proven
 
-On 2026-12-04, operation `run-dwB8cQjYp3` on controller `df26634` briefly froze the original v2 web and worker and captured both jobs through SQLite's backup API. The controller reversed the schema change on a copy. The [pre-migration snapshot](#1-promote-a-qualified-stateful-release--proven) supplied the schema definition. The v2 export supplied both completed jobs, including job 2, which was acknowledged after that snapshot.
+**Prepare a repeat.** Use the settled original `counter` from scenario 3 with both v2 jobs complete. Retain the accepted v2 and preceding v1 artifacts, their release records and the verified schema-1 snapshot containing job 1. Give the run a fresh rehearsal ID and capacity for a separate VM. [Recovery runbook](../PLAN.homelab.md#returning-the-original-counter-to-v1)
 
-The retained v1 system `5bacbe53` booted on separate disk `counter-857033977825`. Both v1 services showed zero starts and zero PIDs when the restored database was read back. SQLite passed integrity checking with schema 1, column `jobs.done`, and IDs 1 and 2 complete. With both v1 services running their retained package, repeated HTTP reads returned `(2,2)`. The authoritative v2 disk continued on the same boot with both original processes and jobs. Restoring just the historical snapshot to serve `(1,1)` remains untested. [Recovery runbook](../PLAN.homelab.md#returning-the-original-counter-to-v1)
+**Pass when** the recovered v1 database matches the historical v1 schema and contains every row and completion flag in the v2 export. Verify this before either v1 writer starts. Then identify the retained package in both running processes, check counts through HTTP, and read both job IDs directly from SQLite. Verify that v2 resumed on its original disk and boot with the same processes, data and accepted release.
 
-The private index `reports/counter-v1-NN9NAy4o/verification.json` records independent pinned SSH, libvirt and SQLite comparisons. Run `run-TlSPEpDRzY` then powered down the rehearsal guest and confirmed its disk remained at `counter/v1-rehearsals/lossless-01/v1-guest/assets/system.qcow2`. [Operator handoff](../PROGRESS.homelab.md#fresh-session)
+| Observation on 2026-12-04 | Evidence from rehearsal `lossless-01`, controller `df26634`, operation `run-dwB8cQjYp3` |
+|---|---|
+| Authoritative source | Both writers on v2 `0773865c`, disk `counter-cc10c539433e`, were frozen during the SQLite export. They resumed with the same PIDs. The export held both completed jobs, including job 2 acknowledged after the [pre-migration snapshot](#1-promote-a-qualified-stateful-release--proven). |
+| Fenced recovery disk | V1 `5bacbe53` booted on `counter-857033977825`. The two disks shared the installer's root filesystem UUID. Their domain UUIDs, disk serials, host image inodes, ownership markers and [SSH host pins](DICTIONARY.md#host-pin) differed. Both v1 services had zero PIDs and zero start timestamps when the controller read back the restored file. An independent verifier later reopened those bytes, confirmed they matched the converted file byte for byte, and checked integrity, schema 1, column `jobs.done`, and both completed rows. |
+| Both releases serving | Independent pinned SSH reads identified the expected web and worker packages on each VM. SQLite showed IDs 1 and 2 complete on each, and two HTTP reads per guest returned `(2,2)`. The source boot, release record and snapshot checksums matched the original observations. |
+
+The private evidence index is `reports/counter-v1-NN9NAy4o/verification.json`. Its `sqlite-files.json` compares the historical snapshot, v2 export, converted v1 file and fenced readback. Run `run-TlSPEpDRzY` parked the rehearsal guest and verified that its disk remained at `counter/v1-rehearsals/lossless-01/v1-guest/assets/system.qcow2`. All three enrolled targets then reported ready at `(2,2)`. An authoritative cutover to v1 and a restore of only the historical `(1,1)` snapshot remain untested. [Operator handoff](../PROGRESS.homelab.md#fresh-session)
 
 ### 4. Recover SQLite after disk loss — Proven
 

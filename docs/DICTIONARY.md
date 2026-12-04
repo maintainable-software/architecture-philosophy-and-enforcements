@@ -158,14 +158,17 @@ boundary registry grants access. The registry gives this workspace the role
 
 ### Counter Target
 
-A workstation-owned VM running the counter web service and worker against
+A persistent, workstation-owned VM running the counter web service and worker against
 one SQLite database. Release commands select `counter` for the original
 migration and rollback rehearsal, `counter-partial` for the interrupted
 upgrade, and `counter-recovery` for scheduled backup and disk replacement.
 Each target has its own persistent disk, SSH identity, private release
 repository and history across [promotions](#promotion).
 `just release-status counter` reads the accepted release and observes the
-running target. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
+running target. The separate guest used for the v1 recovery rehearsal
+has its own disk and SSH identity. The original target keeps its
+[accepted baseline](#accepted-baseline) while the operator checks the
+recovered copy. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 
 ### Data Model
 
@@ -438,6 +441,11 @@ v1 services check a durable marker before starting, including after a reboot.
 During disk recovery, the controller fences the source before detaching it
 and puts a fence on the replacement before its first v1 boot. The replacement
 can then be inspected before either service writes. [SQLite disk-loss rehearsal](homelab-scenarios.md#4-recover-sqlite-after-disk-loss--proven)
+
+In the separate-disk v1 rehearsal, the recovered guest uses this marker
+while the operator checks the restored rows. On the authoritative v2 guest,
+systemd briefly freezes the running web and worker processes for the SQLite
+export, then thaws both on the same boot. [V1 recovery rehearsal](homelab-scenarios.md#recover-both-completed-jobs-on-the-retained-v1-release--proven)
 
 ## Meta And Internal Terms
 
