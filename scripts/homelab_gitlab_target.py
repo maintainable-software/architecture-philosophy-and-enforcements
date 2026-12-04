@@ -72,7 +72,7 @@ def _assets(directory, owner, run, runner_pin):
             host_key = " ".join((media / "ssh_host_ed25519_key.pub").read_text().split()[:2])
             (temporary / "known_hosts").write_text(f"[127.0.0.1]:{owner['ssh_port']} {host_key}\n")
             run.exec("fixture-tls", ["openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-days", "365",
-                                     "-subj", f"/CN={HOSTNAME}", "-addext", f"subjectAltName=DNS:{HOSTNAME}",
+                                     "-subj", f"/CN={owner['hostname']}", "-addext", f"subjectAltName=DNS:{owner['hostname']}",
                                      "-keyout", str(media / "server.key"), "-out", str(media / "server.crt")])
             shutil.copyfile(media / "server.crt", temporary / "fixture.crt")
             (media / "synthetic-secret").write_text(uuid.uuid4().hex + "\n")

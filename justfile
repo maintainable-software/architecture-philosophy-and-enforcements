@@ -51,11 +51,15 @@ test-infra revision from="":
 
 # Qualify the exact candidate using a disposable guest and retain the result.
 qualify target revision run_id *args:
-    @python3 scripts/homelab-qualification.py qualify "$@"
+    @bash scripts/homelab-release-command.sh qualify "$@"
 
 # Cancel and remove resources belonging to one qualification attempt.
 cleanup run_id:
     @python3 scripts/homelab-qualification.py cleanup "$@"
+
+# Verify teardown of an interrupted counter qualification.
+counter-cleanup run_id:
+    @bash scripts/homelab-release-command.sh cleanup counter "$@"
 
 # Independently reclaim expired, orphaned qualification attempts.
 qualification-reap:
@@ -83,7 +87,7 @@ release-merge target run_id source_ref:
 
 # Recheck and retry an exact qualified release.
 promote target revision run_id:
-    @python3 -B scripts/homelab-release.py promote "$@"
+    @bash scripts/homelab-release-command.sh promote "$@"
 
 # Retry a tagged release only after proving the builder never issued its switch.
 release-retry-unstarted target revision run_id:
@@ -91,15 +95,15 @@ release-retry-unstarted target revision run_id:
 
 # Accept a pending release only after observing its exact new boot and smoke.
 release-reconcile target:
-    @python3 -B scripts/homelab-release.py reconcile "$@"
+    @bash scripts/homelab-release-command.sh reconcile "$@"
 
 # Observe the actual enrolled guest and compare it with the release record.
 release-status target:
-    @python3 -B scripts/homelab-release.py status "$@"
+    @bash scripts/homelab-release-command.sh status "$@"
 
 # Verify the expected revision using its own read-only workload check.
 smoke target revision:
-    @python3 -B scripts/homelab-release.py smoke "$@"
+    @bash scripts/homelab-release-command.sh smoke "$@"
 
 # Manually recover the previous compatible release and hold automation.
 rollback-previous target reason="Manual recovery requested":

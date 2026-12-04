@@ -1,6 +1,6 @@
 { nixpkgs, source ? null, revision ? null, hostname ? "qualification",
   ipv4 ? "10.0.2.15", image ? false, workload ? "http", includeHttp ? true,
-  bootRecovery ? false }:
+  bootRecovery ? false, counterSchema ? null }:
 let
   pkgs = import nixpkgs { system = "x86_64-linux"; };
   inherit (pkgs) lib;
@@ -124,6 +124,23 @@ let
       })
     ] ++ lib.optionals (source != null && workload == "headless") [
       (import (source + "/infra/tests/headless-fixture.nix") { inherit revision; })
+    ] ++ lib.optionals (source != null && workload == "counter") [
+      (source + "/counter-app/module.nix")
+      {
+        assertions = [{
+          assertion = builtins.elem counterSchema [ 1 2 ];
+          message = "A counter rehearsal requires schema 1 or 2.";
+        }];
+        services.homelab-counter = {
+          enable = true;
+          package = pkgs.callPackage (source + "/counter-app/package.nix") { schema = counterSchema; };
+        };
+        # A reboot during pre-migration backup must keep both v1 writers stopped.
+        systemd.services = lib.optionalAttrs (counterSchema == 1) (lib.genAttrs
+          [ "counter-web" "counter-worker" ] (_: {
+            unitConfig.ConditionPathExists = "!/var/lib/homelab/counter-cutover/v1-fenced";
+          }));
+      }
     ];
   };
 in
@@ -145,7 +162,8 @@ if image then
       (import ../tests/http-fixture-caddy.nix { inherit pkgs; })
     ];
   }
-else assert builtins.elem workload [ "http" "headless" ]; {
+else assert builtins.elem workload [ "http" "headless" "counter" ]; {
   system = system.config.system.build.toplevel;
-  fixture = system.config.system.build.${if workload == "http" then "httpFixture" else "headlessFixture"};
+  fixture = if workload == "counter" then system.config.services.homelab-counter.package
+    else system.config.system.build.${if workload == "http" then "httpFixture" else "headlessFixture"};
 }
