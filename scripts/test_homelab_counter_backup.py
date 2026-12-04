@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from homelab_counter_backup import (
-    ONLINE_BACKUP, TARGET, TIMER, checked_database, list_snapshots, load_snapshot, publish, sha256_file, timer_trigger,
+    ONLINE_BACKUP, TARGET, TIMER, UNIT, checked_database, configure_timer, list_snapshots, load_snapshot,
+    publish, sha256_file, timer_trigger,
 )
 
 
@@ -65,6 +66,39 @@ class ScheduledBackupTests(unittest.TestCase):
         with patch.dict("os.environ", {"INVOCATION_ID": "a" * 32}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "timer must trigger"):
                 timer_trigger()
+
+    def disable_schedule(self, *, timer_loaded, timer_state):
+        service = UNIT + ".service"
+        active = {TIMER: timer_state, service: "inactive"}
+        changes = []
+        with tempfile.TemporaryDirectory() as temporary:
+            lab = Path(temporary)
+            schedule = lab / "recovery" / TARGET / "schedule"
+
+            def systemctl(*args, **kwargs):
+                command, unit = args[0], args[-1]
+                if command == "show":
+                    loaded = unit == service or timer_loaded
+                    fields = {"FragmentPath": str(schedule / unit) if loaded else "",
+                              "LoadState": "loaded" if loaded else "not-found", "ActiveState": active[unit]}
+                    return subprocess.CompletedProcess(args, 0, stdout=fields[args[2]])
+                changes.append(args)
+                if command in ("stop", "reset-failed"):
+                    active[unit] = "inactive"
+
+            with patch("homelab_counter_backup.systemctl", side_effect=systemctl), \
+                    patch("homelab_counter_backup.shutil.which", return_value="/usr/bin/nix"):
+                result = configure_timer(lab, enable=False)
+        self.assertFalse(result["enabled"])
+        return [args for args in changes if args[-1] == TIMER]
+
+    def test_running_timer_stops_before_disable_unlinks_its_unit(self):
+        changes = self.disable_schedule(timer_loaded=True, timer_state="active")
+        self.assertEqual(changes, [("stop", TIMER), ("disable", TIMER)])
+
+    def test_disable_retry_clears_failed_timer_after_its_unit_was_unlinked(self):
+        changes = self.disable_schedule(timer_loaded=False, timer_state="failed")
+        self.assertEqual(changes, [("reset-failed", TIMER)])
 
 
 if __name__ == "__main__":

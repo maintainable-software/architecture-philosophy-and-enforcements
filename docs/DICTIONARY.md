@@ -161,8 +161,9 @@ boundary registry grants access. The registry gives this workspace the role
 A workstation-owned VM running the counter web service and worker against
 one SQLite database. Release commands select `counter` for the original
 migration and rollback rehearsal, `counter-partial` for the interrupted
-upgrade, and `counter-recovery` for scheduled backup and disk replacement. Each target has its own persistent disk, SSH identity, private
-release repository and history across [promotions](#promotion).
+upgrade, and `counter-recovery` for scheduled backup and disk replacement.
+Each target has its own persistent disk, SSH identity, private release
+repository and history across [promotions](#promotion).
 `just release-status counter` reads the accepted release and observes the
 running target. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
 
@@ -367,6 +368,9 @@ restore matching identities and credentials with
 For data recovery, the workstation also holds a backup recovery kit with access
 to the encrypted Restic repository. The [homelab](#homelab) used it to restore
 fixture records from a scheduled snapshot onto a blank disk and verify their checksum.
+For the [counter target](#counter-target) disk-loss rehearsal, the private
+workstation kit holds timer-created SQLite snapshots, enrollment material and
+a reference that retains the pristine installation image in the Nix store.
 
 ### Release Revision
 
