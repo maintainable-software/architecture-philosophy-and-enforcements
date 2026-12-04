@@ -61,6 +61,14 @@ cleanup run_id:
 counter-cleanup run_id target="counter":
     @bash scripts/homelab-release-command.sh cleanup "$2" "$1"
 
+# Pause the independent recovery target's worker and record the acknowledged, pending job.
+counter-recovery-seed:
+    @bash scripts/homelab-operation.sh run counter-recovery-seed "Record the accepted v1 counter-recovery disk and its pending second job" python3 -B scripts/homelab_counter_recovery_seed.py
+
+# Configure the workstation calendar timer for the recovery counter.
+counter-backup-timer mode:
+    @case "$1" in enable|disable) exec python3 -B scripts/homelab_counter_backup.py "$1";; *) echo 'Use enable or disable' >&2; exit 2;; esac
+
 # Independently reclaim expired, orphaned qualification attempts.
 qualification-reap:
     @python3 scripts/homelab-qualification.py reap
@@ -133,24 +141,24 @@ m6-release target revision:
 backup target:
     @python3 -B scripts/homelab-m6.py backup "$@"
 
-# Read accepted snapshot identities from the independently pinned repository.
+# Read verified snapshots from the selected target's recovery kit.
 backup-snapshots target:
-    @python3 -B scripts/homelab-m6.py snapshots "$@"
+    @if [[ $1 == counter-recovery ]]; then exec python3 -B scripts/homelab_counter_backup.py list; fi; exec python3 -B scripts/homelab-m6.py snapshots "$@"
 
 # Allocate and verify a blank replacement while leaving the original active.
 prepare-blank target:
     @python3 -B scripts/homelab_recovery.py prepare-blank "$@"
 
 # Restore the exact release and accepted state on the prepared replacement.
-restore target revision snapshot:
-    @python3 -B scripts/homelab_recovery.py restore "$@"
+restore target revision snapshot *options:
+    @if [[ $1 == counter-recovery ]]; then exec bash scripts/homelab-operation.sh run counter-recovery-restore "Restore $1 release $2 from scheduled snapshot $3" python3 -B scripts/homelab_counter_recovery.py "$3" --revision "$2" "${@:4}"; fi; exec python3 -B scripts/homelab_recovery.py restore "$@"
 
 # Rehearse interrupted restore, verified retry, reboot persistence, and handback.
 test-recovery target revision snapshot:
     @python3 -B scripts/homelab_recovery.py test-recovery "$@"
 
 recovery-status target:
-    @python3 -B scripts/homelab_recovery.py status "$@"
+    @if [[ $1 == counter-recovery ]]; then exec python3 -B scripts/homelab_counter_recovery.py --status; fi; exec python3 -B scripts/homelab_recovery.py status "$@"
 
 recovery-retry target revision snapshot:
     @python3 -B scripts/homelab_recovery.py retry "$@"

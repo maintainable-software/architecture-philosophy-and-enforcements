@@ -160,8 +160,8 @@ boundary registry grants access. The registry gives this workspace the role
 
 A workstation-owned VM running the counter web service and worker against
 one SQLite database. Release commands select `counter` for the original
-migration and rollback rehearsal, or `counter-partial` for the interrupted
-upgrade. Each target has its own persistent disk, SSH identity, private
+migration and rollback rehearsal, `counter-partial` for the interrupted
+upgrade, and `counter-recovery` for scheduled backup and disk replacement. Each target has its own persistent disk, SSH identity, private
 release repository and history across [promotions](#promotion).
 `just release-status counter` reads the accepted release and observes the
 running target. [Persistent counter runbook](../PLAN.homelab.md#promote-a-persistent-counter-release)
@@ -235,7 +235,7 @@ physical workstation. The workstation owns the private network, virtual
 machines, and disks. It bootstraps the [builder](#builder) by installing its
 first OS. The builder then provisions the [application server](#application-server).
 The workstation also manages a [GitLab test target](#gitlab-test-target) for
-the HTTP fixture and two independent [counter targets](#counter-target) for
+the HTTP fixture and independent [counter targets](#counter-target) for
 stateful releases.
 
 ### Host Pin
@@ -297,7 +297,7 @@ The workstation's persistent record of changes to the [homelab](#homelab).
 Each run has an ID, an intended change, and space to record what actually
 happened and where the evidence is kept. The same operator can inspect the
 latest run from a fresh checkout with `bash scripts/homelab-operation.sh status`.
-Both [counter targets](#counter-target) use this workstation journal for
+The [counter targets](#counter-target) use this workstation journal for
 qualification, promotion, cleanup and release reconciliation. A verified
 journal entry records the observed effect of that command. For example, a
 promotion can successfully establish a [promotion hold](#promotion-hold)

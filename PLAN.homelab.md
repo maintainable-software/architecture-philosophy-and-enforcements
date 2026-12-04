@@ -46,7 +46,7 @@ virsh --readonly -c qemu:///system pool-list --all
 | **Builder VM** (`builder.lab.test`) | Has its own Linux filesystem, Git checkout and Nix store. Builds and retains releases, runs disposable tests and drives deployments over verified SSH. A restricted SFTP account serves an encrypted Restic repository on a separate persistent volume for recovery drills. |
 | **Application VM** (`app.lab.test`, target `lab`) | The existing hostname and target name identify the persistent deployment guest. It has its own bootloader, kernel, Nix store, identity and disk. Its selected workload configuration determines which services and ports exist. Give it no mounted checkout, host Nix store, shared folder or hypervisor control socket. |
 | **GitLab test target** (`gitlab-http.test`) | The workstation controller deploys the private GitLab HTTP fixture here. The VM retains its disk across releases. The runner requests disposable qualification and the operator controls promotion. See [Persistent GitLab HTTP deployment](#persistent-gitlab-http-deployment). |
-| **Counter targets** | The workstation selects `counter` for the retained migration and rollback disk, and `counter-partial` for the interrupted upgrade. Each has a separate `nixos-homelab-TARGET` domain in `qemu:///session`, disk, pinned SSH identity, private repository and release history. Both run the counter on guest loopback port 8080 with a separate worker and SQLite database. |
+| **Counter targets** | The workstation selects `counter` for the retained migration and rollback disk, `counter-partial` for the interrupted upgrade, and `counter-recovery` for SQLite disk replacement. Each has a separate `nixos-homelab-TARGET` domain in `qemu:///session`, disk, pinned SSH identity, private repository and release history. Each runs the counter on guest loopback port 8080 with a separate worker and SQLite database. |
 | **Disposable guests** | The builder starts small NixOS VMs for system tests. Workstation qualification uses temporary domains in the operator’s libvirt session and disks. Counter v2 qualification uses a fresh-install guest and a second guest for the upgrade. A separately identified blank disk exercises the enrolled lab’s remote installation and recovery. |
 
 Use a named private NAT network with outbound access for the builder. Use stable MAC reservations and local DNS. A reasonable initial choice is `192.168.100.0/24` with the builder at `.10` and app at `.20`. Inspect LAN, VPN, and libvirt routes first and choose an unused subnet. Parameterize it in the lab inventory. Verify name resolution from the builder and from the workstation browser. A lab-specific resolver or two local host entries suffice for the workstation. There is no need to open a home router port.
@@ -160,7 +160,7 @@ Validate the messages that enter main history, including the final subject when 
 
 ## Operator commands
 
-Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The enrolled app's OS build and deployment recipes dispatch to the builder. The GitLab project runner requests [disposable HTTP qualification](#disposable-qualification). A workstation operator can [deploy the qualified commit to the GitLab test target](#persistent-gitlab-http-deployment). The workstation also qualifies, promotes and observes releases on the [two persistent counter targets](#promote-a-persistent-counter-release).
+Run these recipes from the workstation inside `nix develop`. Host operations use local libvirt. The enrolled app's OS build and deployment recipes dispatch to the builder. The GitLab project runner requests [disposable HTTP qualification](#disposable-qualification). A workstation operator can [deploy the qualified commit to the GitLab test target](#persistent-gitlab-http-deployment). The workstation also qualifies, promotes and observes releases on the [persistent counter targets](#promote-a-persistent-counter-release).
 
 The current OS-only builder entrypoints are `just builder-release lab REV` and
 `just test-infra REV`. Both use the enrolled operator credential and existing
@@ -189,7 +189,7 @@ When implementing a command that changes persistent lab state, have its workstat
 
 After an interruption, inspect the run ID, intent and local lock. A held lock indicates local work may still be running. Check for remote jobs even after the local lock is free. Inspect the enrolled disk, the target's system profile and `/run/current-system`, or the Restic snapshot, as the operation requires. If the requested effect is already present, finish the outstanding checks and record `bash scripts/homelab-operation.sh reconcile RUN_ID verified OBSERVATION`. If work stopped partway, first establish a known stable state and record it with `incomplete` in place of `verified`. The next operation can then perform the remaining work. While the outcome is uncertain, keep the run open. Rehearse supervisor loss and recovery with `bash scripts/test-homelab-operation.sh`, which uses isolated temporary state.
 
-The table describes the enrolled lab. The [counter runbook](#promote-a-persistent-counter-release) lists the commands implemented for `counter` and `counter-partial`.
+The table describes the enrolled lab. The [counter runbook](#promote-a-persistent-counter-release) lists the commands implemented for `counter`, `counter-partial` and `counter-recovery`.
 
 | Command contract | Behavior |
 |---|---|
@@ -573,7 +573,7 @@ Run these checks during disposable qualification. Pairs below are in the order (
 | Two clicks while the worker is offline | Stop the worker and open two browser sessions at (0, 0). Click once in each concurrently. Both requests succeed and the page shows (2, 0). Start the worker and observe (2, 2). This checks that concurrent increments accumulate and that work accepted during downtime survives. |
 | Upgrade with existing data | On v1, click once and wait for (1, 1). Deploy v2 on the same database, apply its real schema migration and verify the page still reads (1, 1). Click again and observe (2, 1), then (2, 2). The old counts survive the migration and both write paths work on the new schema. |
 
-On either settled counter target, `just smoke "$target" "$accepted"` verifies both running service packages, the booted system and the database through the enrolled SSH connection. Its two HTTP reads and independent SQLite read leave the counters untouched. See the [release runbook](#promote-a-persistent-counter-release).
+On a settled counter target, `just smoke "$target" "$accepted"` verifies both running service packages, the booted system and the database through the enrolled SSH connection. Its two HTTP reads and independent SQLite read leave the counters untouched. See the [release runbook](#promote-a-persistent-counter-release).
 
 #### Run the counter
 
@@ -621,7 +621,7 @@ accepted=$(jq -er 'select(.pending == null and .hold == null) | .accepted.artifa
 
 Each name selects its own libvirt domain, ownership checks, source repository, qualification records and release history. Both use the same counter packages and `infra/targets/counter/schema` selector. The controller admits an initial v1 followed by an upgrade to v2. Both enrolled targets have finished that sequence. The preparation and promotion examples below describe a fresh allocation.
 
-On a settled counter target, `just rollback-previous "$target" "Reason for recovery"` checks the retained release against the live SQLite schema. A v2-to-v1 refusal exits nonzero and writes `counter-rollback.json` in the verified operation directory. After the request, use `just release-status "$target"` and smoke the accepted SHA to check the boot, both packages and jobs. For recovery with the exact v1 release, see [Returning the original counter to v1](#returning-the-original-counter-to-v1). Scheduled SQLite backup and restore on a separate disk are the subject of scenario 4. The existing `backup` and `restore` recipes operate on `lab`.
+On a settled counter target, `just rollback-previous "$target" "Reason for recovery"` checks the retained release against the live SQLite schema. A v2-to-v1 refusal exits nonzero and writes `counter-rollback.json` in the verified operation directory. After the request, use `just release-status "$target"` and smoke the accepted SHA to check the boot, both packages and jobs. For recovery with the exact v1 release, see [Returning the original counter to v1](#returning-the-original-counter-to-v1). The [SQLite disk-loss runbook](#recover-the-counter-from-a-scheduled-sqlite-backup) uses the separate `counter-recovery` enrollment.
 
 **Prepare a fresh source repository.** The example below creates a new `counter-partial` history from the current committed controller checkout. An existing target keeps its repository. Inspect the journal, state directory and `virsh --readonly -c qemu:///session list --all` before starting. Each VM uses pinned SSH, 2 vCPUs and 3584 MiB RAM. Its startup preflight requires at least 5632 MiB available RAM and 20 GiB free under the allocation directory. Qualification also needs Nix build inputs, npm packages and the Trivy advisory database.
 
@@ -728,6 +728,38 @@ For a disposable qualification, `just counter-cleanup "$qualification_id" "$targ
 | `resuming-worker` | The controller recorded its intent to start the worker. After an interruption it can resume on the recorded boot whether job 2 is still pending or already complete. Final acceptance requires both qualified services, the same two IDs complete at (2, 2) and the original v2 schema cookie. |
 
 During a pending promotion, replaying `just promote "$target" "$revision" "$qualification_id"` requires the recorded SHA and qualification ID. During `worker-held`, that replay returns `held` and leaves the worker stopped. If the guest reboots after `worker-held` is recorded, reconciliation refuses the changed boot ID. Compare the live identity and database with the retained evidence before deciding how to recover. After acceptance, replaying the same promotion at the current main tip runs read-only smoke and returns `already-accepted`. The acceptance file in the reconciliation run links to the hashed partial observation in the original promotion run. [Observed release, jobs and evidence](docs/homelab-scenarios.md#2-recover-a-partially-activated-release--proven)
+
+#### Recover the counter from a scheduled SQLite backup
+
+Use a fresh `counter-recovery` allocation and a qualified, accepted v1 release. First promotion seeds one completed job. The workstation timer uses pinned SSH and SQLite's online backup API to save a consistent database in the private operator recovery kit. The kit, release artifacts and bootstrap image must be available independently of the VM's disk. These commands exercise loss of that guest disk.
+
+```sh
+lab_state="${XDG_STATE_HOME:-$HOME/.local/state}/nixos-homelab"
+revision=$(jq -er '.accepted.artifact.revision' "$lab_state/counter-recovery/releases/counter-recovery/state.json")
+just counter-recovery-seed
+just counter-backup-timer enable
+systemctl --user list-timers homelab-counter-recovery-backup.timer
+just backup-snapshots counter-recovery
+```
+
+The seed command holds the worker, submits the second click through the web service and records the two job IDs at (2,1) in `counter-recovery/drill-seed.json`. Let the minutely calendar timer fire. Compare the listed snapshot with the recorded rows, release and capture time. Set `snapshot` to its full ID. The backup manifest includes the systemd invocation and the workstation backup operation. The private payload and manifest are under `recovery/counter-recovery/snapshots/$snapshot/` in operator state.
+
+```sh
+just counter-backup-timer disable
+python3 scripts/homelab_counter_backup.py verify "$snapshot"
+just restore counter-recovery "$revision" "$snapshot" --hold
+just recovery-status counter-recovery
+```
+
+Restore fences the source writers, checks for newer acknowledged work, detaches the source disk and preserves its enrollment. It checks every extent of the newly allocated disk for zero data, installs the matching release and verifies the restored SQLite file with both services fenced. At this point an independent read must find the same two IDs and completion flags as the scheduled backup. The timer stays disabled throughout restore.
+
+```sh
+just restore counter-recovery "$revision" "$snapshot"
+just release-status counter-recovery
+just smoke counter-recovery "$revision"
+```
+
+The second restore command starts the services, observes the pending job finish, reboots the replacement and checks the same two completed jobs. It records snapshot age and time to usable service, then updates the accepted disk identity. After an interruption inspect the [operation journal](#operator-commands), recovery status and the named snapshot's progress under `counter-recovery/recoveries/`. Reconcile the journal against the actual disk and guest before retrying with the same revision and snapshot.
 
 #### Returning the original counter to v1
 
